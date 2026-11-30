@@ -1,26 +1,18 @@
 @import "tailwindcss";
 
-:root {
-  --background: #ffffff;
-  --foreground: #171717;
-}
-
-@theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
-}
-
-body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
-}
+:root { --background: #fffdf9; --foreground: #32271f; }
+@theme inline { --color-background: var(--background); --color-foreground: var(--foreground); --font-sans: Arial, Helvetica, sans-serif; }
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body { margin: 0; background: var(--background); color: var(--foreground); font-family: Arial, Helvetica, sans-serif; }
+button, input, select, textarea { font: inherit; }
+button { cursor: pointer; }
+.font-serif { font-family: Georgia, "Times New Roman", serif; }
+.field { border: 1px solid #ebded5; background: white; outline: none; transition: border-color .2s, box-shadow .2s; }
+.field:focus { border-color: #b78468; box-shadow: 0 0 0 3px rgb(183 132 104 / 12%); }
+.field-label { display: block; color: #68574a; font-size: 11px; font-weight: 600; }
+.field-control { display: block; width: 100%; margin-top: 7px; border: 1px solid #ebded5; border-radius: 11px; background: white; padding: 10px 12px; color: #49382d; font-size: 12px; outline: none; }
+.field-control:focus { border-color: #b78468; box-shadow: 0 0 0 3px rgb(183 132 104 / 12%); }
+.hero-image { background: linear-gradient(125deg, rgb(248 238 229 / 15%), transparent 30%), url("https://images.unsplash.com/photo-1565958011703-44f9829ba187?auto=format&fit=crop&w=1600&q=90") center 52% / cover; }
+.story-image { background: url("https://images.unsplash.com/photo-1488477181946-6428a0291777?auto=format&fit=crop&w=1100&q=85") center 48% / cover; }
+@media (max-width: 767px) { .hero-wrap { margin-left: 14px; margin-right: 14px; } }
