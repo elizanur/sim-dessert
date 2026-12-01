@@ -20,7 +20,6 @@ import {
   Search,
   ShoppingBag,
   Sparkles,
-  Star,
   Store,
   Truck,
   X,
@@ -407,8 +406,8 @@ export function CustomerShop({
         )}
       </header>
 
-      <section className="hero-wrap relative mx-auto mt-6 grid max-w-[1280px] overflow-hidden rounded-[28px] border border-[#F3E8E2] bg-[#f8eee5] md:mx-6 md:min-h-[430px] lg:mx-auto lg:grid-cols-[1.05fr_.95fr]">
-        <div className="relative z-10 flex flex-col justify-center px-7 py-11 sm:px-12 lg:px-14 lg:py-14">
+      <section className="hero-wrap relative mx-auto mt-6 grid max-w-[1280px] overflow-hidden rounded-[28px] border border-[#F3E8E2] bg-[#f8eee5] md:mx-6 md:min-h-[400px] lg:mx-auto lg:grid-cols-[1.05fr_.95fr]">
+        <div className="relative z-10 flex flex-col justify-center px-7 py-11 sm:px-12 sm:py-12 lg:px-14 lg:py-14">
           <div className="mb-4 flex w-fit items-center gap-2 rounded-full border border-[#e8d5c8] bg-white/80 px-3.5 py-1.5 text-[10px] font-semibold uppercase tracking-[.16em] text-[#8B5A2B]">
             <Sparkles size={13} className="text-[#E11D48]" /> Sweetly · Homemade
             Dessert
@@ -432,29 +431,9 @@ export function CustomerShop({
               Lihat Menu <ArrowRight size={16} />
             </a>
           </div>
-          <div className="mt-7 flex items-center gap-3">
-            <div className="flex -space-x-2">
-              {["#d2a88b", "#e6bba8", "#a5826d"].map((c) => (
-                <span
-                  key={c}
-                  className="h-7 w-7 rounded-full border-2 border-[#f8eee5]"
-                  style={{ background: c }}
-                />
-              ))}
-            </div>
-            <p className="text-[11px] text-[#7a6658]">
-              <strong className="text-[#553c2c]">4.9/5</strong> dipercaya 200+
-              pelanggan Sweetly
-            </p>
-            <div className="flex gap-0.5 text-[#d99a49]">
-              {[1, 2, 3, 4, 5].map((x) => (
-                <Star key={x} size={11} fill="currentColor" />
-              ))}
-            </div>
-          </div>
         </div>
 
-        <div className="hero-image relative min-h-[280px] md:min-h-[380px] lg:min-h-[430px]">
+        <div className="hero-image relative min-h-[260px] md:min-h-[360px] lg:min-h-[400px]">
           <div className="absolute inset-0 bg-gradient-to-r from-[#f8eee5] via-transparent to-transparent lg:w-1/3" />
           <div className="absolute bottom-5 left-5 z-10 rounded-2xl border border-white/80 bg-white/90 px-4 py-3 shadow-lg backdrop-blur sm:bottom-8 sm:left-8">
             <div className="flex items-center gap-2 text-[#E11D48]">

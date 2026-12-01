@@ -50,7 +50,7 @@ export function ChatWidget({
   const [draft, setDraft] = useState("");
   const [formError, setFormError] = useState("");
   const [sending, setSending] = useState(false);
-  const [profileExpanded, setProfileExpanded] = useState(true);
+  const [profileExpanded, setProfileExpanded] = useState(false);
   const [faqExpanded, setFaqExpanded] = useState(true);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
@@ -119,20 +119,20 @@ export function ChatWidget({
 
       {open && (
         <div
-          className="fixed bottom-3 right-3 z-50 flex h-[620px] max-h-[88vh] w-[calc(100vw-1.5rem)] max-w-[430px] flex-col overflow-hidden rounded-[26px] border border-[#F3E8E2] bg-[#FFFDF9] shadow-2xl sm:bottom-5 sm:right-5"
+          className="fixed bottom-4 right-4 z-50 flex h-[82vh] max-h-[680px] w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-[26px] border border-[#F3E8E2] bg-[#FFFDF9] shadow-2xl sm:bottom-5 sm:right-5 sm:w-[460px] md:w-[480px]"
           role="dialog"
           aria-label="Chat Admin Sweetly"
         >
-          <div className="flex items-center justify-between bg-[#6F4E37] px-5 py-4 text-white">
-            <div className="flex items-center gap-3">
-              <span className="grid h-10 w-10 place-items-center rounded-full bg-white/15 text-[#FFE4E6]">
+          <div className="flex shrink-0 items-center justify-between gap-3 bg-[#6F4E37] px-4 py-3.5 text-white sm:px-5 sm:py-4">
+            <div className="flex min-w-0 items-center gap-3">
+              <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-white/15 text-[#FFE4E6]">
                 <CakeSlice size={19} />
               </span>
-              <div>
-                <strong className="block font-serif text-[17px] leading-5">
+              <div className="min-w-0">
+                <strong className="block truncate font-serif text-[17px] leading-5">
                   Chat Admin Sweetly
                 </strong>
-                <span className="text-[10px] text-[#f4dfd3]">
+                <span className="block truncate text-[10px] text-[#f4dfd3]">
                   Homemade Dessert · Siap membantu pesananmu
                 </span>
               </div>
@@ -140,18 +140,18 @@ export function ChatWidget({
             <button
               type="button"
               onClick={() => onOpenChange(false)}
-              className="grid h-8 w-8 place-items-center rounded-full bg-white/15 text-white transition hover:bg-white/25"
+              className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-white/15 text-white transition hover:bg-white/25"
               aria-label="Tutup chat"
             >
               <X size={16} />
             </button>
           </div>
 
-          <div className="border-b border-[#F3E8E2] bg-[#faf3ed] px-4 py-2.5">
+          <div className="shrink-0 border-b border-[#F3E8E2] bg-[#faf3ed] px-4 py-2.5 sm:px-5">
             <button
               type="button"
               onClick={() => setFaqExpanded((prev) => !prev)}
-              className="flex w-full items-center justify-between text-[10px] font-bold uppercase tracking-[.12em] text-[#8B5A2B]"
+              className="flex w-full items-center justify-between gap-2 text-[10px] font-bold uppercase tracking-[.12em] text-[#8B5A2B]"
             >
               <span className="inline-flex items-center gap-1.5">
                 <Sparkles size={11} className="text-[#E11D48]" />
@@ -180,7 +180,7 @@ export function ChatWidget({
                         order_code: resolvedOrderCode,
                       })
                     }
-                    className="rounded-full border border-[#e7d4c8] bg-white px-3 py-1.5 text-[11px] font-medium text-[#6F4E37] transition hover:border-[#8B5A2B] hover:bg-[#fff8f4]"
+                    className="rounded-full border border-[#e7d4c8] bg-white px-2.5 py-1 text-[10px] font-medium text-[#6F4E37] transition hover:border-[#8B5A2B] hover:bg-[#fff8f4] sm:px-3 sm:text-[11px]"
                   >
                     {faq.label}
                   </button>
@@ -189,12 +189,12 @@ export function ChatWidget({
             )}
           </div>
 
-          <div className="flex-1 space-y-3.5 overflow-y-auto px-4 py-4 sm:px-5">
-            <div className="flex gap-2.5">
+          <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-4 sm:px-5">
+            <div className="flex items-start gap-3">
               <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full border border-[#EAD8CC] bg-[#FAF2EC] text-[#6F4E37]">
                 <CakeSlice size={14} />
               </span>
-              <div className="max-w-[84%] rounded-2xl rounded-tl-sm border border-[#F3E8E2] bg-white px-4 py-3 text-xs leading-5 text-[#4b382c] shadow-[0_4px_14px_-10px_#6F4E37]">
+              <div className="min-w-0 max-w-[85%] break-words rounded-2xl rounded-tl-sm border border-[#F3E8E2] bg-white px-3.5 py-2.5 text-xs leading-5 text-[#4b382c] shadow-[0_4px_14px_-10px_#6F4E37] sm:px-4 sm:py-3">
                 <span className="mb-1 block text-[10px] font-bold text-[#8B5A2B]">
                   Asisten Sweetly
                 </span>
@@ -210,7 +210,7 @@ export function ChatWidget({
               return (
                 <div
                   key={msg.id}
-                  className={`flex gap-2.5 ${isCustomer ? "justify-end" : "justify-start"}`}
+                  className={`flex items-start gap-3 ${isCustomer ? "justify-end" : "justify-start"}`}
                 >
                   {!isCustomer && (
                     <span
@@ -229,7 +229,7 @@ export function ChatWidget({
                   )}
 
                   <div
-                    className={`max-w-[84%] rounded-2xl px-4 py-3 text-xs leading-5 ${
+                    className={`min-w-0 max-w-[85%] break-words rounded-2xl px-3.5 py-2.5 text-xs leading-5 sm:px-4 sm:py-3 ${
                       isCustomer
                         ? "rounded-tr-sm bg-[#6F4E37] text-white"
                         : "rounded-tl-sm border border-[#F3E8E2] bg-white text-[#4b382c] shadow-[0_4px_14px_-10px_#6F4E37]"
@@ -257,9 +257,9 @@ export function ChatWidget({
 
           <form
             onSubmit={handleSubmit}
-            className="space-y-2.5 border-t border-[#F3E8E2] bg-white px-4 py-3.5"
+            className="shrink-0 space-y-2 border-t border-[#F3E8E2] bg-white px-4 py-3 sm:px-5 sm:py-3.5"
           >
-            <div className="rounded-2xl border border-[#F3E8E2] bg-[#fcf8f5] px-3 py-2">
+            <div className="rounded-xl border border-[#F3E8E2] bg-[#fcf8f5] px-3 py-2">
               <button
                 type="button"
                 onClick={() => setProfileExpanded((prev) => !prev)}
@@ -273,13 +273,13 @@ export function ChatWidget({
                       {resolvedOrderCode ? ` · ${resolvedOrderCode}` : ""}
                     </span>
                   ) : (
-                    <span className="font-medium text-[#8B5A2B]">
-                      Isi nama &amp; kontak WhatsApp sebelum kirim pesan
+                    <span className="truncate font-medium text-[#8B5A2B]">
+                      Nama &amp; Kontak WhatsApp / Kode Pesanan (opsional)
                     </span>
                   )}
                 </span>
                 <span className="inline-flex shrink-0 items-center gap-0.5 text-[10px] font-semibold text-[#6F4E37]">
-                  {profileExpanded ? "Lipat" : "Ubah"}
+                  {profileExpanded ? "Tutup" : hasCompleteProfile ? "Ubah" : "Isi"}
                   {profileExpanded ? (
                     <ChevronUp size={13} />
                   ) : (
@@ -290,25 +290,25 @@ export function ChatWidget({
 
               {profileExpanded && (
                 <div className="mt-2.5 space-y-2 border-t border-[#efe4dc] pt-2.5">
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                     <input
                       value={resolvedName}
                       onChange={(e) => setCustomerName(e.target.value)}
                       placeholder="Nama Anda *"
-                      className="field rounded-xl px-3 py-2 text-[11px]"
+                      className="field min-w-0 rounded-xl px-3 py-2 text-[11px]"
                     />
                     <input
                       value={resolvedContact === "-" ? "" : resolvedContact}
                       onChange={(e) => setCustomerContact(e.target.value)}
                       placeholder="No. WA / Kontak *"
-                      className="field rounded-xl px-3 py-2 text-[11px]"
+                      className="field min-w-0 rounded-xl px-3 py-2 text-[11px]"
                     />
                   </div>
                   <input
                     value={resolvedOrderCode}
                     onChange={(e) => setOrderCode(e.target.value)}
                     placeholder="Kode pesanan (opsional, misal: SWT-2026001)"
-                    className="field w-full rounded-xl px-3 py-1.5 text-[11px]"
+                    className="field w-full min-w-0 rounded-xl px-3 py-1.5 text-[11px]"
                   />
                 </div>
               )}
