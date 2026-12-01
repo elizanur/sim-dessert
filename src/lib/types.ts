@@ -1,7 +1,12 @@
-export type OrderType = "PO" | "Stand";
+export type DbOrderType = "PO" | "Stand";
+export type CheckoutMethod = "Stand" | "PO" | "Delivery";
 export type PaymentMethod = "QRIS" | "Transfer Bank" | "Cash";
 export type PaymentStatus = "Menunggu Pembayaran" | "Lunas";
-export type OrderStatus = "Menunggu Konfirmasi" | "Diproses" | "Siap Diambil" | "Selesai";
+export type OrderStatus =
+  | "Menunggu Konfirmasi"
+  | "Diproses"
+  | "Siap Diambil"
+  | "Selesai";
 export type StockStatus = "Aman" | "Menipis" | "Perlu Restock";
 
 export interface Product {
@@ -22,7 +27,7 @@ export interface Order {
   order_code: string;
   customer_name: string;
   customer_phone: string;
-  order_type: OrderType | string;
+  order_type: DbOrderType | string;
   pickup_date: string;
   total_amount: number;
   payment_method: PaymentMethod | string;
@@ -67,6 +72,7 @@ export interface ProductFormState {
   name: string;
   category: string;
   description: string;
+  po_note: string;
   price: string;
   stock_stand: string;
   is_po_open: boolean;
@@ -80,6 +86,19 @@ export interface SupplierFormState {
   contact_phone: string;
   stock_status: StockStatus;
   last_order_date: string;
+}
+
+export type ChatSender = "customer" | "admin" | "bot";
+
+export interface ChatMessage {
+  id: string;
+  session_id: string;
+  customer_name: string;
+  customer_contact: string;
+  order_code: string;
+  sender: ChatSender;
+  message: string;
+  created_at: string;
 }
 
 export const PRESET_CATEGORIES = [
@@ -119,6 +138,7 @@ export const BLANK_PRODUCT_FORM: ProductFormState = {
   name: "",
   category: "Cake & Tart",
   description: "",
+  po_note: "",
   price: "",
   stock_stand: "0",
   is_po_open: true,
@@ -154,6 +174,16 @@ export function formatDateLabel(value: string | null | undefined): string {
   });
 }
 
+export function formatTimeLabel(value: string | null | undefined): string {
+  if (!value) return "";
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) return "";
+  return parsed.toLocaleTimeString("id-ID", {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
 export function getFallbackImage(category: string): string {
   const lower = category.toLowerCase();
   if (lower.includes("brownie")) {
@@ -172,4 +202,122 @@ export function getFallbackImage(category: string): string {
     return "https://images.unsplash.com/photo-1509440159596-0249088772ff?auto=format&fit=crop&w=800&q=80";
   }
   return "https://images.unsplash.com/photo-1578985545062-69928b1d9587?auto=format&fit=crop&w=800&q=80";
+}
+
+const PO_BATCH_MARKER = "\n[PO_BATCH:";
+
+export function parseProductDescription(rawDescription: string | null | undefined): {
+  description: string;
+  poNote: string;
+} {
+  const raw = rawDescription || "";
+  const idx = raw.indexOf(PO_BATCH_MARKER);
+  if (idx === -1) {
+    return { description: raw, poNote: "" };
+  }
+  const cleanDescription = raw.slice(0, idx).trim();
+  const tail = raw.slice(idx + PO_BATCH_MARKER.length);
+  const endIdx = tail.lastIndexOf("]");
+  const poNote = (endIdx !== -1 ? tail.slice(0, endIdx) : tail).trim();
+  return { description: cleanDescription, poNote };
+}
+
+export function composeProductDescription(
+  description: string,
+  poNote: string
+): string {
+  const cleanDesc = description.trim();
+  const cleanNote = poNote.replace(/\]/g, ")").trim();
+  if (!cleanNote) return cleanDesc;
+  return cleanDesc
+    ? `${cleanDesc}${PO_BATCH_MARKER}${cleanNote}]`
+    : `${PO_BATCH_MARKER.trimStart()}${cleanNote}]`;
+}
+
+export interface ParsedOrderMeta {
+  customerName: string;
+  isDelivery: boolean;
+  deliveryAddress: string;
+  deliveryNote: string;
+  isTentativePoDate: boolean;
+  displayMethod: CheckoutMethod;
+}
+
+const DELIVERY_TAG = " [Delivery: ";
+const TENTATIVE_TAG = " [PO_TENTATIVE]";
+
+export function composeOrderCustomerName(options: {
+  customerName: string;
+  method: CheckoutMethod;
+  deliveryAddress?: string;
+  deliveryNote?: string;
+  isTentativePoDate?: boolean;
+}): string {
+  let encoded = options.customerName.trim();
+  if (options.isTentativePoDate) {
+    encoded += TENTATIVE_TAG;
+  }
+  if (options.method === "Delivery") {
+    const cleanAddress = (options.deliveryAddress || "").replace(/\]/g, ")").trim();
+    const cleanNote = (options.deliveryNote || "").replace(/\]/g, ")").trim();
+    const payload = cleanNote
+      ? `${cleanAddress} | Patokan: ${cleanNote}`
+      : cleanAddress;
+    encoded += `${DELIVERY_TAG}${payload}]`;
+  }
+  return encoded;
+}
+
+export function parseOrderMeta(order: Pick<Order, "customer_name" | "order_type">): ParsedOrderMeta {
+  let working = order.customer_name || "";
+  let isTentativePoDate = false;
+  let isDelivery = false;
+  let deliveryAddress = "";
+  let deliveryNote = "";
+
+  if (working.includes(TENTATIVE_TAG)) {
+    isTentativePoDate = true;
+    working = working.replace(TENTATIVE_TAG, "");
+  }
+
+  const deliveryIdx = working.indexOf(DELIVERY_TAG);
+  if (deliveryIdx !== -1) {
+    isDelivery = true;
+    const before = working.slice(0, deliveryIdx);
+    const tail = working.slice(deliveryIdx + DELIVERY_TAG.length);
+    const endIdx = tail.lastIndexOf("]");
+    const inside = (endIdx !== -1 ? tail.slice(0, endIdx) : tail).trim();
+    const patokanIdx = inside.indexOf(" | Patokan: ");
+    if (patokanIdx !== -1) {
+      deliveryAddress = inside.slice(0, patokanIdx).trim();
+      deliveryNote = inside.slice(patokanIdx + " | Patokan: ".length).trim();
+    } else {
+      deliveryAddress = inside;
+    }
+    working = before;
+  }
+
+  const displayMethod: CheckoutMethod = isDelivery
+    ? "Delivery"
+    : order.order_type === "Stand"
+      ? "Stand"
+      : "PO";
+
+  return {
+    customerName: working.trim() || "Pelanggan",
+    isDelivery,
+    deliveryAddress,
+    deliveryNote,
+    isTentativePoDate,
+    displayMethod,
+  };
+}
+
+export function normalizeImageUrl(raw: string | null | undefined): string {
+  const trimmed = (raw || "").trim();
+  if (!trimmed) return "";
+  if (trimmed.startsWith("public/")) {
+    return `/${trimmed.slice("public/".length)}`;
+  }
+  return trimmed;
 }

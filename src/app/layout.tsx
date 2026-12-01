@@ -2,8 +2,9 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Crumb & Cream — Dessert Studio",
-  description: "Pesan dessert homemade segar untuk momen manismu.",
+  title: "Sweetly — Homemade Dessert",
+  description:
+    "Dessert rumahan fresh setiap hari — tersedia Ready Stand, Delivery, dan Pre-Order per batch.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

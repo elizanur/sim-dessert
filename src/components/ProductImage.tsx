@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { getFallbackImage } from "@/lib/types";
+import { getFallbackImage, normalizeImageUrl } from "@/lib/types";
 
 interface ProductImageProps {
   src?: string | null;
@@ -18,7 +18,7 @@ export function ProductImage({
 }: ProductImageProps) {
   const fallback = getFallbackImage(category);
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
-  const cleanSrc = src?.trim() || "";
+  const cleanSrc = normalizeImageUrl(src);
   const resolvedSrc = cleanSrc && failedSrc !== cleanSrc ? cleanSrc : fallback;
 
   return (

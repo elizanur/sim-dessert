@@ -6,34 +6,40 @@ import {
   ArrowRight,
   BadgeCheck,
   CakeSlice,
+  CalendarClock,
   Check,
   CheckCircle2,
-  Coffee,
   Copy,
   Heart,
+  MapPin,
   Menu,
+  MessageCircle,
   Minus,
   Package,
   Plus,
   Search,
-  ShieldCheck,
   ShoppingBag,
   Sparkles,
   Star,
+  Store,
   Truck,
   X,
 } from "lucide-react";
+import { ChatWidget } from "@/components/ChatWidget";
 import { Modal } from "@/components/Modal";
 import { ProductImage } from "@/components/ProductImage";
+import type { FaqPreset } from "@/lib/chatStorage";
 import {
   ORDER_STATUSES,
   PAYMENT_METHODS,
   formatDateLabel,
   formatRupiah,
+  parseOrderMeta,
+  parseProductDescription,
   type CartMap,
+  type ChatMessage,
+  type CheckoutMethod,
   type Order,
-  type OrderItem,
-  type OrderType,
   type PaymentMethod,
   type Product,
 } from "@/lib/types";
@@ -41,15 +47,19 @@ import {
 export interface CheckoutPayload {
   customer_name: string;
   customer_phone: string;
-  order_type: OrderType;
+  order_method: CheckoutMethod;
   pickup_date: string;
   payment_method: PaymentMethod;
+  delivery_address: string;
+  delivery_note: string;
 }
 
 interface CustomerShopProps {
   products: Product[];
   loading: boolean;
   cart: CartMap;
+  chatMessages: ChatMessage[];
+  chatSessionId: string;
   onChangeCart: (productId: string, delta: number) => void;
   onClearCart: () => void;
   onOpenAdminLogin: () => void;
@@ -58,22 +68,44 @@ interface CustomerShopProps {
   ) => Promise<{ orderCode?: string; error?: string }>;
   onLookupOrders: (query: string) => Promise<{
     orders: Order[];
-    itemsByOrder: Record<string, Array<{ productName: string; quantity: number; subtotal: number }>>;
+    itemsByOrder: Record<
+      string,
+      Array<{ productName: string; quantity: number; subtotal: number }>
+    >;
     message?: string;
   }>;
+  onSendChatMessage: (payload: {
+    customer_name: string;
+    customer_contact: string;
+    order_code: string;
+    message: string;
+  }) => Promise<void>;
+  onSelectChatFaq: (
+    faq: FaqPreset,
+    profile: {
+      customer_name: string;
+      customer_contact: string;
+      order_code: string;
+    }
+  ) => Promise<void>;
 }
 
 export function CustomerShop({
   products,
   loading,
   cart,
+  chatMessages,
+  chatSessionId,
   onChangeCart,
   onClearCart,
   onOpenAdminLogin,
   onSubmitOrder,
   onLookupOrders,
+  onSendChatMessage,
+  onSelectChatFaq,
 }: CustomerShopProps) {
   const [mobileNav, setMobileNav] = useState(false);
+  const [chatOpen, setChatOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [selectedCategory, setSelectedCategory] = useState("Semua Menu");
   const [cartOpen, setCartOpen] = useState(false);
@@ -82,19 +114,25 @@ export function CustomerShop({
   const [checkoutError, setCheckoutError] = useState("");
   const [createdOrderCode, setCreatedOrderCode] = useState("");
   const [copiedCode, setCopiedCode] = useState(false);
+  const [todayIso, setTodayIso] = useState("");
 
   const [customerName, setCustomerName] = useState("");
   const [customerPhone, setCustomerPhone] = useState("");
-  const [orderType, setOrderType] = useState<OrderType>("PO");
+  const [orderMethod, setOrderMethod] = useState<CheckoutMethod>("Stand");
   const [pickupDate, setPickupDate] = useState("");
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("QRIS");
+  const [deliveryAddress, setDeliveryAddress] = useState("");
+  const [deliveryNote, setDeliveryNote] = useState("");
 
   const [orderLookup, setOrderLookup] = useState("");
   const [lookupLoading, setLookupLoading] = useState(false);
   const [lookupMessage, setLookupMessage] = useState("");
   const [lookupResults, setLookupResults] = useState<Order[]>([]);
   const [lookupItems, setLookupItems] = useState<
-    Record<string, Array<{ productName: string; quantity: number; subtotal: number }>>
+    Record<
+      string,
+      Array<{ productName: string; quantity: number; subtotal: number }>
+    >
   >({});
 
   const categories = useMemo(() => {
@@ -111,11 +149,12 @@ export function CustomerShop({
   const filteredProducts = useMemo(() => {
     const normalizedQuery = query.trim().toLowerCase();
     return products.filter((p) => {
+      const parsed = parseProductDescription(p.description);
       const matchCategory =
         activeCategory === "Semua Menu" || p.category === activeCategory;
       const matchSearch =
         !normalizedQuery ||
-        `${p.name} ${p.description} ${p.category}`
+        `${p.name} ${parsed.description} ${parsed.poNote} ${p.category}`
           .toLowerCase()
           .includes(normalizedQuery);
       return matchCategory && matchSearch;
@@ -146,21 +185,42 @@ export function CustomerShop({
 
   const validationIssues = useMemo(() => {
     if (!cartLines.length) return [];
-    if (orderType === "PO") {
+
+    if (orderMethod === "PO") {
       return cartLines
         .filter(({ product }) => !product.is_po_open)
-        .map(({ product }) => `${product.name} sedang tutup PO`);
+        .map(({ product }) => `${product.name} sedang PO Tutup`);
     }
-    return cartLines
-      .filter(({ product, quantity }) => quantity > product.stock_stand)
-      .map(({ product, quantity }) =>
-        product.stock_stand <= 0
-          ? `${product.name} stok stand habis (tersedia 0)`
-          : `${product.name} melebihi stok stand (diminta ${quantity}, tersedia ${product.stock_stand})`
-      );
-  }, [cartLines, orderType]);
 
-  const [todayIso, setTodayIso] = useState("");
+    if (orderMethod === "Stand") {
+      return cartLines
+        .filter(({ product, quantity }) => quantity > product.stock_stand)
+        .map(({ product, quantity }) =>
+          product.stock_stand <= 0
+            ? `${product.name} stok stand habis (tersedia 0)`
+            : `${product.name} melebihi stok stand (diminta ${quantity}, tersedia ${product.stock_stand})`
+        );
+    }
+
+    return cartLines
+      .filter(
+        ({ product, quantity }) =>
+          quantity > product.stock_stand && !product.is_po_open
+      )
+      .map(({ product }) =>
+        product.stock_stand <= 0
+          ? `${product.name} stok stand habis & PO Tutup`
+          : `${product.name} stok stand tersisa ${product.stock_stand} pcs & PO Tutup`
+      );
+  }, [cartLines, orderMethod]);
+
+  const deliveryUsesPoBatch = useMemo(() => {
+    if (orderMethod !== "Delivery" || !cartLines.length) return false;
+    return cartLines.some(
+      ({ product, quantity }) =>
+        quantity > product.stock_stand && product.is_po_open
+    );
+  }, [cartLines, orderMethod]);
 
   const handleCheckoutSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -175,14 +235,24 @@ export function CustomerShop({
       );
       return;
     }
+    if (orderMethod === "Delivery" && !deliveryAddress.trim()) {
+      setCheckoutError("Alamat pengiriman wajib diisi untuk metode Delivery.");
+      return;
+    }
+    if (orderMethod === "Stand" && !pickupDate) {
+      setCheckoutError("Pilih tanggal ambil untuk pesanan Ready Stand.");
+      return;
+    }
 
     setSubmitting(true);
     const result = await onSubmitOrder({
       customer_name: customerName.trim(),
       customer_phone: customerPhone.trim(),
-      order_type: orderType,
+      order_method: orderMethod,
       pickup_date: pickupDate,
       payment_method: paymentMethod,
+      delivery_address: deliveryAddress.trim(),
+      delivery_note: deliveryNote.trim(),
     });
     setSubmitting(false);
 
@@ -197,6 +267,8 @@ export function CustomerShop({
       setCustomerName("");
       setCustomerPhone("");
       setPickupDate("");
+      setDeliveryAddress("");
+      setDeliveryNote("");
       setCheckoutOpen(false);
       setCartOpen(false);
     }
@@ -232,12 +304,6 @@ export function CustomerShop({
 
   return (
     <>
-      <div className="bg-[#6F4E37] px-4 py-2 text-center text-[11px] font-medium tracking-[.12em] text-white sm:text-xs">
-        DIBUAT DENGAN CINTA, DINIKMATI BERSAMA{" "}
-        <span className="mx-2 text-[#FFE4E6]">✦</span> PRE-ORDER &amp; READY
-        STAND SETIAP HARI
-      </div>
-
       <header className="sticky top-0 z-30 border-b border-[#F3E8E2] bg-[#FFFDF9]/95 backdrop-blur">
         <div className="mx-auto flex h-[74px] max-w-[1280px] items-center justify-between px-4 sm:px-5 lg:px-10">
           <button
@@ -249,16 +315,16 @@ export function CustomerShop({
               <CakeSlice size={20} />
             </span>
             <span>
-              <strong className="block font-serif text-[19px] leading-5 tracking-tight text-[#32271f] sm:text-[20px]">
-                crumb &amp;<span className="text-[#8B5A2B]"> cream</span>
+              <strong className="block font-serif text-[21px] leading-5 tracking-tight text-[#32271f]">
+                Sweetly
               </strong>
-              <small className="text-[9px] tracking-[.22em] text-[#967e70]">
-                DESSERT STUDIO
+              <small className="text-[9px] font-semibold tracking-[.22em] text-[#8B5A2B]">
+                HOMEMADE DESSERT
               </small>
             </span>
           </button>
 
-          <nav className="hidden items-center gap-8 text-[13px] font-medium text-[#66574d] md:flex">
+          <nav className="hidden items-center gap-7 text-[13px] font-medium text-[#66574d] md:flex">
             <a href="#menu" className="transition hover:text-[#6F4E37]">
               Menu
             </a>
@@ -268,18 +334,17 @@ export function CustomerShop({
             <a href="#pesanan" className="transition hover:text-[#6F4E37]">
               Lacak Pesanan
             </a>
+            <button
+              type="button"
+              onClick={() => setChatOpen(true)}
+              className="inline-flex items-center gap-1.5 text-[#6F4E37] transition hover:text-[#8B5A2B]"
+            >
+              <MessageCircle size={15} />
+              <span>Chat Admin</span>
+            </button>
           </nav>
 
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={onOpenAdminLogin}
-              className="inline-flex items-center gap-1.5 rounded-full border border-[#E8D8CE] bg-white px-3.5 py-2 text-xs font-semibold text-[#6F4E37] transition hover:border-[#8B5A2B] hover:bg-[#FAF2EC]"
-            >
-              <ShieldCheck size={14} />
-              <span>Login Admin</span>
-            </button>
-
             <button
               type="button"
               onClick={() => setCartOpen(true)}
@@ -312,7 +377,7 @@ export function CustomerShop({
               onClick={() => setMobileNav(false)}
               className="text-[#4b382c]"
             >
-              Menu Dessert
+              Menu
             </a>
             <a
               href="#cerita"
@@ -332,58 +397,54 @@ export function CustomerShop({
               type="button"
               onClick={() => {
                 setMobileNav(false);
-                onOpenAdminLogin();
+                setChatOpen(true);
               }}
-              className="w-fit font-semibold text-[#6F4E37]"
+              className="w-fit font-medium text-[#6F4E37]"
             >
-              Login Admin
+              Chat Admin
             </button>
           </div>
         )}
       </header>
 
-      <section className="hero-wrap relative mx-auto mt-5 grid max-w-[1360px] overflow-hidden rounded-[30px] border border-[#F3E8E2] bg-[#f8eee5] md:mx-6 md:min-h-[490px] lg:mx-auto lg:grid-cols-[1fr_1.05fr]">
-        <div className="relative z-10 flex flex-col justify-center px-7 py-12 sm:px-12 md:px-16 lg:py-16">
-          <div className="mb-5 flex w-fit items-center gap-2 rounded-full border border-[#e8d5c8] bg-white/75 px-3.5 py-2 text-[10px] font-semibold uppercase tracking-[.16em] text-[#8B5A2B]">
-            <Sparkles size={14} className="text-[#E11D48]" /> Small batch, big
-            love
+      <section className="hero-wrap relative mx-auto mt-6 grid max-w-[1280px] overflow-hidden rounded-[28px] border border-[#F3E8E2] bg-[#f8eee5] md:mx-6 md:min-h-[430px] lg:mx-auto lg:grid-cols-[1.05fr_.95fr]">
+        <div className="relative z-10 flex flex-col justify-center px-7 py-11 sm:px-12 lg:px-14 lg:py-14">
+          <div className="mb-4 flex w-fit items-center gap-2 rounded-full border border-[#e8d5c8] bg-white/80 px-3.5 py-1.5 text-[10px] font-semibold uppercase tracking-[.16em] text-[#8B5A2B]">
+            <Sparkles size={13} className="text-[#E11D48]" /> Sweetly · Homemade
+            Dessert
           </div>
-          <h1 className="max-w-[550px] font-serif text-[40px] leading-[1.06] tracking-[-.04em] text-[#4b3527] sm:text-[54px] lg:text-[62px]">
-            Manisnya hal kecil,
-            <br />
-            <span className="italic text-[#8B5A2B]">berkesan</span> lebih lama.
+          <h1 className="max-w-[520px] font-serif text-[36px] leading-[1.08] tracking-[-.035em] text-[#4b3527] sm:text-[48px] lg:text-[54px]">
+            Manisnya dessert{" "}
+            <span className="italic text-[#8B5A2B]">fresh</span>, siap di setiap
+            momenmu.
           </h1>
-          <p className="mt-5 max-w-[430px] text-[14px] leading-7 text-[#78675b]">
-            Dessert rumahan yang dibuat fresh setiap hari dengan bahan premium.
-            Tersedia siap ambil di stand maupun sistem Pre-Order sesuai jadwalmu.
+          <p className="mt-4 max-w-[460px] text-[14px] leading-7 text-[#78675b]">
+            Setiap dessert Sweetly dibuat fresh dari dapur rumahan dengan bahan
+            pilihan. Tersedia melalui <strong>Ready Stand</strong>,{" "}
+            <strong>Delivery (Diantar)</strong>, maupun{" "}
+            <strong>Pre-Order (PO) per batch</strong> sesuai kebutuhanmu.
           </p>
-          <div className="mt-8 flex flex-wrap gap-3">
+          <div className="mt-7 flex flex-wrap gap-3">
             <a
               href="#menu"
-              className="inline-flex items-center gap-2 rounded-full bg-[#6F4E37] px-6 py-3.5 text-sm font-semibold text-white shadow-lg shadow-[#6F4E37]/15 transition hover:-translate-y-0.5 hover:bg-[#563b29]"
+              className="inline-flex items-center gap-2 rounded-full bg-[#6F4E37] px-6 py-3 text-sm font-semibold text-white shadow-lg shadow-[#6F4E37]/15 transition hover:-translate-y-0.5 hover:bg-[#563b29]"
             >
-              Jelajahi Menu <ArrowRight size={16} />
-            </a>
-            <a
-              href="#pesanan"
-              className="inline-flex items-center rounded-full border border-[#d9c4b4] bg-white/70 px-6 py-3.5 text-sm font-semibold text-[#6F4E37] transition hover:bg-white"
-            >
-              Lacak Pesanan
+              Lihat Menu <ArrowRight size={16} />
             </a>
           </div>
-          <div className="mt-9 flex items-center gap-3">
+          <div className="mt-7 flex items-center gap-3">
             <div className="flex -space-x-2">
               {["#d2a88b", "#e6bba8", "#a5826d"].map((c) => (
                 <span
                   key={c}
-                  className="h-8 w-8 rounded-full border-2 border-[#f8eee5]"
+                  className="h-7 w-7 rounded-full border-2 border-[#f8eee5]"
                   style={{ background: c }}
                 />
               ))}
             </div>
             <p className="text-[11px] text-[#7a6658]">
-              <strong className="text-[#553c2c]">4.9/5</strong> dari 200+
-              dessert lovers
+              <strong className="text-[#553c2c]">4.9/5</strong> dipercaya 200+
+              pelanggan Sweetly
             </p>
             <div className="flex gap-0.5 text-[#d99a49]">
               {[1, 2, 3, 4, 5].map((x) => (
@@ -393,17 +454,17 @@ export function CustomerShop({
           </div>
         </div>
 
-        <div className="hero-image relative min-h-[300px] md:min-h-[420px] lg:min-h-[490px]">
+        <div className="hero-image relative min-h-[280px] md:min-h-[380px] lg:min-h-[430px]">
           <div className="absolute inset-0 bg-gradient-to-r from-[#f8eee5] via-transparent to-transparent lg:w-1/3" />
-          <div className="absolute bottom-6 left-5 z-10 rounded-2xl border border-white/80 bg-white/90 px-4 py-3 shadow-lg backdrop-blur sm:bottom-10 sm:left-10">
+          <div className="absolute bottom-5 left-5 z-10 rounded-2xl border border-white/80 bg-white/90 px-4 py-3 shadow-lg backdrop-blur sm:bottom-8 sm:left-8">
             <div className="flex items-center gap-2 text-[#E11D48]">
-              <Heart size={14} fill="currentColor" />
+              <Heart size={13} fill="currentColor" />
               <span className="text-[10px] font-bold uppercase tracking-[.14em]">
-                Made fresh today
+                Fresh Daily Batch
               </span>
             </div>
-            <p className="mt-1 font-serif text-[17px] text-[#4d382b]">
-              A little treat, a lot of joy.
+            <p className="mt-1 font-serif text-[16px] text-[#4d382b]">
+              Stand · Delivery · Pre-Order
             </p>
           </div>
         </div>
@@ -411,42 +472,42 @@ export function CustomerShop({
 
       <div className="mx-auto grid max-w-[1280px] grid-cols-2 gap-3 px-5 py-6 sm:grid-cols-4 lg:px-10">
         <Feature
+          icon={<Store size={19} />}
+          title="Ready Stand"
+          desc="Langsung ambil saat stok tersedia"
+        />
+        <Feature
           icon={<Truck size={19} />}
-          title="Fresh setiap hari"
-          desc="Dibuat sesuai pesanan"
+          title="Delivery (Diantar)"
+          desc="Antar ke alamatmu dengan aman"
+        />
+        <Feature
+          icon={<CalendarClock size={19} />}
+          title="Pre-Order per Batch"
+          desc="Jadwal fleksibel sesuai produksi"
         />
         <Feature
           icon={<BadgeCheck size={19} />}
-          title="Bahan premium"
-          desc="Pilihan terbaik untukmu"
-        />
-        <Feature
-          icon={<Heart size={19} />}
-          title="Signature recipes"
-          desc="Homemade with love"
-        />
-        <Feature
-          icon={<Coffee size={19} />}
-          title="PO & Stand"
-          desc="Ambil sesuai jadwalmu"
+          title="Homemade Premium"
+          desc="Dibuat fresh tanpa pengawet"
         />
       </div>
 
       <section
         id="menu"
-        className="mx-auto max-w-[1280px] scroll-mt-24 px-5 pb-16 pt-10 lg:px-10"
+        className="mx-auto max-w-[1280px] scroll-mt-24 px-5 pb-16 pt-8 lg:px-10"
       >
         <div className="flex flex-col justify-between gap-5 sm:flex-row sm:items-end">
           <div>
             <div className="mb-3 flex items-center gap-2 text-[10px] font-bold uppercase tracking-[.2em] text-[#8B5A2B]">
               <span className="h-px w-7 bg-[#d4a28c]" />
-              Katalog Dessert
+              Katalog Sweetly
             </div>
-            <h2 className="font-serif text-[34px] tracking-tight text-[#49362a] sm:text-[42px]">
+            <h2 className="font-serif text-[34px] tracking-tight text-[#49362a] sm:text-[40px]">
               Menu <span className="italic text-[#8B5A2B]">favorit</span> hari ini
             </h2>
             <p className="mt-2 text-sm text-[#89776a]">
-              Cek stok stand terkini dan jadwal Pre-Order sebelum checkout.
+              Cek stok Ready Stand dan status buka/tutup Pre-Order per batch.
             </p>
           </div>
 
@@ -486,7 +547,7 @@ export function CustomerShop({
             {[1, 2, 3, 4].map((i) => (
               <div
                 key={i}
-                className="h-[350px] animate-pulse rounded-[22px] bg-[#f6eee8]"
+                className="h-[360px] animate-pulse rounded-[22px] bg-[#f6eee8]"
               />
             ))}
           </div>
@@ -513,41 +574,33 @@ export function CustomerShop({
             <p className="mx-auto mt-2 max-w-sm text-sm leading-6 text-[#8e7c70]">
               {products.length
                 ? "Coba kata kunci atau pilih kategori lainnya."
-                : "Sebentar lagi pilihan manis favoritmu hadir di sini."}
+                : "Sebentar lagi pilihan dessert Sweetly hadir di sini."}
             </p>
-            {!products.length && (
-              <button
-                type="button"
-                onClick={onOpenAdminLogin}
-                className="mt-5 rounded-full bg-[#6F4E37] px-5 py-2.5 text-xs font-semibold text-white"
-              >
-                Login Admin untuk Tambah Menu
-              </button>
-            )}
           </div>
         )}
       </section>
 
       <section id="cerita" className="scroll-mt-20 bg-[#f8f0e9] py-14">
         <div className="mx-auto grid max-w-[1100px] gap-8 px-5 md:grid-cols-[.9fr_1.1fr] md:items-center lg:px-10">
-          <div className="story-image min-h-[270px] rounded-[28px] border border-[#F3E8E2]" />
+          <div className="story-image min-h-[260px] rounded-[28px] border border-[#F3E8E2]" />
           <div>
             <p className="text-[10px] font-bold uppercase tracking-[.2em] text-[#8B5A2B]">
-              A little story
+              Cerita Sweetly
             </p>
-            <h2 className="mt-3 font-serif text-[34px] leading-tight text-[#4a372b] sm:text-[36px]">
-              Dari dapur kecil,
+            <h2 className="mt-3 font-serif text-[32px] leading-tight text-[#4a372b] sm:text-[36px]">
+              Dari dapur rumahan,
               <br />
-              <span className="italic text-[#8B5A2B]">untuk momen besar.</span>
+              <span className="italic text-[#8B5A2B]">untuk momen manismu.</span>
             </h2>
             <p className="mt-4 max-w-md text-sm leading-7 text-[#806d5f]">
-              Kami percaya dessert terbaik bukan cuma soal rasa. Ada cerita,
-              perhatian, dan kebahagiaan kecil di setiap gigitan. Setiap batch
-              dibuat segar dengan bahan pilihan untuk menemani harimu.
+              Di <strong>Sweetly</strong>, setiap brownies, cake, pudding, dan
+              dessert box diracik dalam batch kecil agar rasa dan teksturnya
+              selalu segar. Pesan langsung stok di stand, minta antar lewat
+              Delivery, atau ikut batch Pre-Order kami.
             </p>
             <div className="mt-5 flex items-center gap-2 text-xs font-semibold text-[#6F4E37]">
               <Heart size={15} className="text-[#E11D48]" fill="currentColor" />
-              Handmade daily with curated ingredients
+              Sweetly · Homemade Dessert
             </div>
           </div>
         </div>
@@ -564,12 +617,12 @@ export function CustomerShop({
                 <Package size={21} />
               </div>
               <h2 className="font-serif text-3xl text-[#49362a]">
-                Pesananmu{" "}
-                <span className="italic text-[#8B5A2B]">sampai mana?</span>
+                Lacak{" "}
+                <span className="italic text-[#8B5A2B]">pesananmu</span>
               </h2>
               <p className="mt-2 text-sm leading-6 text-[#88766a]">
-                Masukkan kode pesanan (contoh: DST-2026001) atau nomor WhatsApp
-                yang digunakan saat checkout.
+                Masukkan kode pesanan Sweetly (contoh: SWT-2026001) atau nomor
+                WhatsApp yang kamu gunakan saat checkout.
               </p>
             </div>
 
@@ -581,7 +634,7 @@ export function CustomerShop({
                 <input
                   value={orderLookup}
                   onChange={(e) => setOrderLookup(e.target.value)}
-                  placeholder="Contoh: DST-2026001 atau 0812..."
+                  placeholder="Contoh: SWT-2026001 atau 0812..."
                   className="field min-w-0 flex-1 rounded-full px-5 py-3.5 text-sm"
                 />
                 <button
@@ -616,27 +669,33 @@ export function CustomerShop({
       <footer className="bg-[#49372b] text-white">
         <div className="mx-auto flex max-w-[1280px] flex-col justify-between gap-5 px-5 py-9 sm:flex-row sm:items-center lg:px-10">
           <div>
-            <strong className="font-serif text-xl">
-              crumb <span className="text-[#dda991]">&amp; cream</span>
-            </strong>
-            <p className="mt-1 text-xs text-[#d3beb0]">
-              A little sweetness goes a long way.
+            <strong className="font-serif text-xl">Sweetly</strong>
+            <p className="mt-0.5 text-[10px] tracking-[.2em] text-[#dda991]">
+              HOMEMADE DESSERT
             </p>
           </div>
-          <div className="flex items-center gap-4 text-xs text-[#eadbd1]">
-            <span>Indonesia</span>
+          <div className="flex flex-wrap items-center gap-4 text-xs text-[#eadbd1]">
+            <span>Ready Stand · Delivery · Pre-Order</span>
             <span className="h-1 w-1 rounded-full bg-[#dcae96]" />
             <button
               type="button"
-              onClick={onOpenAdminLogin}
-              className="font-semibold hover:text-white"
+              onClick={() => setChatOpen(true)}
+              className="hover:text-white"
             >
-              Portal Admin
+              Chat Admin
             </button>
           </div>
-          <span className="text-[10px] text-[#bda99d]">
-            © 2026 crumb &amp; cream dessert studio
-          </span>
+          <div className="flex items-center gap-3 text-[10px] text-[#bda99d]">
+            <span>© 2026 Sweetly · Homemade Dessert</span>
+            <span>·</span>
+            <button
+              type="button"
+              onClick={onOpenAdminLogin}
+              className="underline-offset-2 transition hover:text-[#eadbd1] hover:underline"
+            >
+              Akses Admin
+            </button>
+          </div>
         </div>
       </footer>
 
@@ -652,7 +711,7 @@ export function CustomerShop({
             <div className="flex items-center justify-between border-b border-[#F3E8E2] px-6 py-5">
               <div>
                 <h2 className="font-serif text-2xl text-[#4b382c]">
-                  Keranjang Belanja
+                  Keranjang Sweetly
                 </h2>
                 <p className="text-xs text-[#8c796c]">
                   {cartLines.length} pilihan dessert ({totalCartItems} item)
@@ -700,7 +759,7 @@ export function CustomerShop({
                                 : "bg-[#f3ece8] text-[#8d7b6e]"
                             }`}
                           >
-                            {product.is_po_open ? "Open PO" : "PO Tutup"}
+                            {product.is_po_open ? "Buka PO" : "PO Tutup"}
                           </span>
                         </div>
                         <div className="mt-2.5 flex items-center gap-2">
@@ -738,7 +797,7 @@ export function CustomerShop({
                     Keranjangmu masih kosong
                   </p>
                   <p className="mt-1 text-xs text-[#8f7d70]">
-                    Yuk, pilih dessert favoritmu dari katalog!
+                    Yuk, pilih dessert Sweetly favoritmu!
                   </p>
                 </div>
               )}
@@ -772,14 +831,15 @@ export function CustomerShop({
 
       {checkoutOpen && (
         <Modal
-          title="Checkout Pesanan"
-          subtitle="Pilih jenis pesanan (Pre-Order atau Stand), jadwal ambil, dan metode pembayaran."
+          title="Checkout Sweetly"
+          subtitle="Pilih metode pemesanan (Ambil di Stand, Pre-Order, atau Delivery) dan metode pembayaran."
           onClose={() => setCheckoutOpen(false)}
+          maxWidthClass="max-w-[540px]"
         >
           <div className="mb-4 rounded-2xl border border-[#F3E8E2] bg-[#faf2ec] p-4">
             <div className="flex justify-between text-xs text-[#826b5c]">
               <span>{totalCartItems} item dipilih</span>
-              <span>Total Pembayaran</span>
+              <span>Subtotal Produk</span>
             </div>
             <strong className="mt-1 block text-lg text-[#593d2b]">
               {formatRupiah(cartTotal)}
@@ -791,7 +851,7 @@ export function CustomerShop({
               <AlertCircle size={16} className="mt-0.5 shrink-0" />
               <div>
                 <strong className="block font-semibold">
-                  Periksa ketersediaan untuk jenis pesanan {orderType}:
+                  Periksa ketersediaan untuk metode {orderMethod}:
                 </strong>
                 <ul className="mt-1 list-disc space-y-0.5 pl-4">
                   {validationIssues.map((issue) => (
@@ -809,50 +869,130 @@ export function CustomerShop({
             </div>
           )}
 
-          <form onSubmit={handleCheckoutSubmit} className="space-y-3">
-            <label className="field-label">
-              Nama lengkap
-              <input
-                required
-                value={customerName}
-                onChange={(e) => setCustomerName(e.target.value)}
-                className="field-control"
-                placeholder="Nama penerima pesanan"
-              />
-            </label>
+          <form
+            onSubmit={handleCheckoutSubmit}
+            className="max-h-[65vh] space-y-3.5 overflow-y-auto pr-1"
+          >
+            <div>
+              <span className="field-label mb-2">Metode Pemesanan &amp; Pengiriman</span>
+              <div className="grid grid-cols-3 gap-2">
+                {(
+                  [
+                    {
+                      id: "Stand",
+                      label: "Ambil di Stand",
+                      sub: "Stok ready hari ini",
+                      icon: <Store size={15} />,
+                    },
+                    {
+                      id: "PO",
+                      label: "Pre-Order (PO)",
+                      sub: "Batch fleksibel",
+                      icon: <CalendarClock size={15} />,
+                    },
+                    {
+                      id: "Delivery",
+                      label: "Delivery (Diantar)",
+                      sub: "Kirim ke alamat",
+                      icon: <Truck size={15} />,
+                    },
+                  ] as const
+                ).map((option) => (
+                  <button
+                    type="button"
+                    key={option.id}
+                    onClick={() => {
+                      setOrderMethod(option.id);
+                      setCheckoutError("");
+                    }}
+                    className={`rounded-2xl border p-3 text-left transition ${
+                      orderMethod === option.id
+                        ? "border-[#6F4E37] bg-[#faf2ec] text-[#4b382c] shadow-sm"
+                        : "border-[#F3E8E2] bg-white text-[#7a685b] hover:border-[#cda893]"
+                    }`}
+                  >
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-[#6F4E37]">
+                      {option.icon}
+                      <span className="truncate">{option.label}</span>
+                    </div>
+                    <span className="mt-1 block text-[10px] text-[#8c786a]">
+                      {option.sub}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
 
-            <label className="field-label">
-              Nomor WhatsApp
-              <input
-                required
-                type="tel"
-                value={customerPhone}
-                onChange={(e) => setCustomerPhone(e.target.value)}
-                className="field-control"
-                placeholder="08xxxxxxxxxx"
-              />
-            </label>
-
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid gap-3 sm:grid-cols-2">
               <label className="field-label">
-                Tipe pesanan
-                <select
-                  value={orderType}
-                  onChange={(e) => {
-                    setOrderType(e.target.value as OrderType);
-                    setCheckoutError("");
-                  }}
+                Nama lengkap
+                <input
+                  required
+                  value={customerName}
+                  onChange={(e) => setCustomerName(e.target.value)}
                   className="field-control"
-                >
-                  <option value="PO">Pre-Order (PO)</option>
-                  <option value="Stand">Stok Stand</option>
-                </select>
+                  placeholder="Nama penerima pesanan"
+                />
               </label>
 
               <label className="field-label">
-                Tanggal ambil
+                Nomor WhatsApp
                 <input
                   required
+                  type="tel"
+                  value={customerPhone}
+                  onChange={(e) => setCustomerPhone(e.target.value)}
+                  className="field-control"
+                  placeholder="08xxxxxxxxxx"
+                />
+              </label>
+            </div>
+
+            {orderMethod === "Delivery" && (
+              <div className="space-y-3 rounded-2xl border border-[#F3E8E2] bg-[#fcf7f3] p-3.5">
+                <label className="field-label">
+                  Alamat Pengiriman *
+                  <textarea
+                    required
+                    value={deliveryAddress}
+                    onChange={(e) => setDeliveryAddress(e.target.value)}
+                    className="field-control min-h-[72px]"
+                    placeholder="Tulis nama jalan, nomor rumah, RT/RW, atau nama gedung..."
+                  />
+                </label>
+
+                <label className="field-label">
+                  Catatan / Patokan Alamat (opsional)
+                  <input
+                    value={deliveryNote}
+                    onChange={(e) => setDeliveryNote(e.target.value)}
+                    className="field-control"
+                    placeholder="Contoh: Pagar cokelat dekat minimarket / titip satpam"
+                  />
+                </label>
+
+                <div className="flex items-start gap-2 rounded-xl bg-white px-3 py-2.5 text-[11px] leading-4 text-[#705542]">
+                  <MapPin size={15} className="mt-0.5 shrink-0 text-[#8B5A2B]" />
+                  <span>
+                    <strong>Info Ongkir:</strong> Ongkos kirim menyesuaikan jarak
+                    pengantaran (estimasi mulai Rp10.000) dan akan dikonfirmasi
+                    admin via WhatsApp/Chat sebelum kurir berangkat.
+                    {deliveryUsesPoBatch &&
+                      " Catatan: sebagian item menggunakan antrean batch PO karena stok stand sedang habis."}
+                  </span>
+                </div>
+              </div>
+            )}
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="field-label">
+                {orderMethod === "PO"
+                  ? "Estimasi / Tentatif (menyesuaikan jadwal batch PO)"
+                  : orderMethod === "Delivery"
+                    ? "Tanggal Kirim Diinginkan (opsional)"
+                    : "Tanggal Ambil di Stand *"}
+                <input
+                  required={orderMethod === "Stand"}
                   type="date"
                   min={todayIso || undefined}
                   value={pickupDate}
@@ -860,30 +1000,32 @@ export function CustomerShop({
                   className="field-control"
                 />
               </label>
+
+              <label className="field-label">
+                Metode pembayaran
+                <select
+                  value={paymentMethod}
+                  onChange={(e) =>
+                    setPaymentMethod(e.target.value as PaymentMethod)
+                  }
+                  className="field-control"
+                >
+                  {PAYMENT_METHODS.map((method) => (
+                    <option key={method} value={method}>
+                      {method}
+                    </option>
+                  ))}
+                </select>
+              </label>
             </div>
 
-            <p className="text-[11px] leading-4 text-[#8c786a]">
-              {orderType === "PO"
-                ? "Pre-Order memerlukan produk dengan status Open PO aktif."
-                : "Pesanan Stand langsung memotong stok stand yang tersedia saat ini."}
-            </p>
-
-            <label className="field-label">
-              Metode pembayaran
-              <select
-                value={paymentMethod}
-                onChange={(e) =>
-                  setPaymentMethod(e.target.value as PaymentMethod)
-                }
-                className="field-control"
-              >
-                {PAYMENT_METHODS.map((method) => (
-                  <option key={method} value={method}>
-                    {method}
-                  </option>
-                ))}
-              </select>
-            </label>
+            {orderMethod === "PO" && (
+              <p className="rounded-xl bg-[#faf3ee] px-3 py-2 text-[11px] leading-4 text-[#7d6555]">
+                Jadwal <strong>Pre-Order (PO)</strong> fleksibel mengikuti batch
+                produksi terbaru. Jika tanggal dikosongkan, tim Sweetly akan
+                mengonfirmasi jadwal siap pastinya via WhatsApp atau Chat Admin.
+              </p>
+            )}
 
             <button
               type="submit"
@@ -900,13 +1042,15 @@ export function CustomerShop({
 
       {createdOrderCode && (
         <Modal
-          title="Pesanan Berhasil Dibuat!"
+          title="Pesanan Sweetly Berhasil Dibuat!"
           subtitle="Simpan kode pesanan berikut untuk memantau status pesananmu."
           onClose={() => setCreatedOrderCode("")}
         >
           <div className="rounded-2xl border border-[#F3E8E2] bg-[#fcf5ef] p-5 text-center">
             <CheckCircle2 className="mx-auto text-emerald-600" size={36} />
-            <p className="mt-3 text-xs text-[#8b7667]">Kode Pesanan Anda</p>
+            <p className="mt-3 text-xs text-[#8b7667]">
+              Kode Pesanan Sweetly Anda
+            </p>
             <strong className="mt-1 block font-mono text-2xl tracking-wide text-[#6F4E37]">
               {createdOrderCode}
             </strong>
@@ -936,6 +1080,15 @@ export function CustomerShop({
           </button>
         </Modal>
       )}
+
+      <ChatWidget
+        open={chatOpen}
+        onOpenChange={setChatOpen}
+        sessionId={chatSessionId}
+        messages={chatMessages}
+        onSendCustomerMessage={onSendChatMessage}
+        onSelectFaq={onSelectChatFaq}
+      />
     </>
   );
 }
@@ -973,6 +1126,9 @@ function ProductCard({
   onAdd: () => void;
   onSubtract: () => void;
 }) {
+  const { description, poNote } = parseProductDescription(p.description);
+  const completelyUnavailable = p.stock_stand <= 0 && !p.is_po_open;
+
   return (
     <article className="group flex flex-col overflow-hidden rounded-[22px] border border-[#F3E8E2] bg-white transition duration-300 hover:-translate-y-1 hover:shadow-[0_16px_45px_-30px_#74523d]">
       <div className="relative aspect-[1.02] overflow-hidden bg-[#f6eee8]">
@@ -996,7 +1152,7 @@ function ProductCard({
                 : "bg-[#6F4E37]/90 text-white"
             }`}
           >
-            {p.is_po_open ? "Open PO" : "PO Tutup"}
+            {p.is_po_open ? "Buka PO" : "PO Tutup"}
           </span>
         </div>
 
@@ -1010,9 +1166,15 @@ function ProductCard({
           {p.name}
         </h3>
         <p className="mt-1.5 line-clamp-2 min-h-8 text-[11px] leading-4 text-[#8d7b6e]">
-          {p.description ||
-            "Dibuat fresh dengan bahan berkualitas, pas untuk setiap momen."}
+          {description ||
+            "Dibuat fresh dengan bahan berkualitas oleh dapur Sweetly."}
         </p>
+
+        {p.is_po_open && poNote && (
+          <div className="mt-2.5 rounded-xl border border-[#F3E8E2] bg-[#faf3ed] px-2.5 py-1.5 text-[10px] leading-4 text-[#6F4E37]">
+            <strong className="font-semibold">Batch PO:</strong> {poNote}
+          </div>
+        )}
 
         <div className="mt-auto flex items-end justify-between gap-2 pt-3">
           <div>
@@ -1025,8 +1187,10 @@ function ProductCard({
               }`}
             >
               {p.stock_stand > 0
-                ? `Sisa stand: ${p.stock_stand} pcs`
-                : "Stok stand habis"}
+                ? `Ready stand: ${p.stock_stand} pcs`
+                : p.is_po_open
+                  ? "Stand habis · Bisa PO"
+                  : "Stok habis · PO Tutup"}
             </span>
           </div>
 
@@ -1055,9 +1219,15 @@ function ProductCard({
           ) : (
             <button
               type="button"
+              disabled={completelyUnavailable}
               onClick={onAdd}
-              className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-[#6F4E37] text-white transition hover:scale-105 hover:bg-[#563b29]"
+              className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-[#6F4E37] text-white transition hover:scale-105 hover:bg-[#563b29] disabled:cursor-not-allowed disabled:bg-[#d8ccc3]"
               aria-label={`Tambah ${p.name} ke keranjang`}
+              title={
+                completelyUnavailable
+                  ? "Stok stand habis dan PO sedang tutup"
+                  : `Tambah ${p.name}`
+              }
             >
               <Plus size={17} />
             </button>
@@ -1078,21 +1248,29 @@ function OrderStatusCard({
   const currentStep = ORDER_STATUSES.indexOf(
     order.order_status as (typeof ORDER_STATUSES)[number]
   );
+  const meta = parseOrderMeta(order);
 
   return (
     <div className="rounded-2xl border border-[#F3E8E2] bg-[#FFFDF9] p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <strong className="font-mono text-xs font-bold text-[#6F4E37]">
               {order.order_code}
             </strong>
             <span className="rounded-full bg-[#f8eee8] px-2 py-0.5 text-[10px] font-semibold text-[#8B5A2B]">
-              {order.order_type}
+              {meta.displayMethod === "Delivery"
+                ? "Delivery (Diantar)"
+                : meta.displayMethod === "Stand"
+                  ? "Ambil di Stand"
+                  : "Pre-Order (PO)"}
             </span>
           </div>
           <p className="mt-1 text-[11px] text-[#89776a]">
-            {order.customer_name} · Ambil {formatDateLabel(order.pickup_date)}
+            {meta.customerName} ·{" "}
+            {meta.isTentativePoDate
+              ? "Jadwal tentatif (menyesuaikan batch PO)"
+              : `${meta.isDelivery ? "Jadwal kirim" : "Jadwal ambil"} ${formatDateLabel(order.pickup_date)}`}
           </p>
         </div>
 
@@ -1100,6 +1278,13 @@ function OrderStatusCard({
           {order.order_status}
         </span>
       </div>
+
+      {meta.isDelivery && meta.deliveryAddress && (
+        <div className="mt-2.5 rounded-xl bg-[#faf3ed] px-3 py-2 text-[11px] text-[#6d5b4e]">
+          <strong>Alamat Delivery:</strong> {meta.deliveryAddress}
+          {meta.deliveryNote ? ` (Patokan: ${meta.deliveryNote})` : ""}
+        </div>
+      )}
 
       <div className="mt-3 flex items-center">
         {ORDER_STATUSES.map((step, idx) => (
@@ -1149,5 +1334,3 @@ function OrderStatusCard({
     </div>
   );
 }
-
-export type { OrderItem };

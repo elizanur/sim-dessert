@@ -9,9 +9,11 @@ import {
   ChevronRight,
   Clock3,
   LogOut,
+  MessageCircle,
   Minus,
   Pencil,
   Plus,
+  Send,
   ShoppingBag,
   Sparkles,
   Trash2,
@@ -27,9 +29,16 @@ import {
   PAYMENT_STATUSES,
   PRESET_CATEGORIES,
   STOCK_STATUSES,
+  composeProductDescription,
   formatDateLabel,
   formatRupiah,
+  formatTimeLabel,
+  getFallbackImage,
+  normalizeImageUrl,
+  parseOrderMeta,
+  parseProductDescription,
   type BestSellerItem,
+  type ChatMessage,
   type LoyalCustomer,
   type Order,
   type OrderItem,
@@ -40,13 +49,15 @@ import {
   type SupplierFormState,
 } from "@/lib/types";
 
-type AdminTab = "Ringkasan" | "Pesanan" | "Produk" | "Pemasok";
+type AdminTab = "Ringkasan" | "Pesanan" | "Produk" | "Pemasok" | "Pesan";
 
 interface AdminDashboardProps {
   products: Product[];
   orders: Order[];
   orderItems: OrderItem[];
   suppliers: Supplier[];
+  chatMessages: ChatMessage[];
+  chatSource: "supabase" | "local";
   onLogout: () => void;
   onSaveProduct: (
     payload: {
@@ -83,12 +94,20 @@ interface AdminDashboardProps {
     editingId?: string
   ) => Promise<boolean>;
   onDeleteSupplier: (supplier: Supplier) => Promise<void>;
+  onSendAdminChatReply: (payload: {
+    session_id: string;
+    customer_name: string;
+    customer_contact: string;
+    order_code: string;
+    message: string;
+  }) => Promise<void>;
 }
 
 const ADMIN_TABS: Array<{ id: AdminTab; label: string; icon: ReactNode }> = [
   { id: "Ringkasan", label: "Ringkasan", icon: <Box size={17} /> },
   { id: "Pesanan", label: "Pesanan", icon: <ShoppingBag size={17} /> },
-  { id: "Produk", label: "Produk", icon: <CakeSlice size={17} /> },
+  { id: "Produk", label: "Produk & PO", icon: <CakeSlice size={17} /> },
+  { id: "Pesan", label: "Chat Pelanggan", icon: <MessageCircle size={17} /> },
   { id: "Pemasok", label: "Pemasok", icon: <Truck size={17} /> },
 ];
 
@@ -97,6 +116,8 @@ export function AdminDashboard({
   orders,
   orderItems,
   suppliers,
+  chatMessages,
+  chatSource,
   onLogout,
   onSaveProduct,
   onDeleteProduct,
@@ -105,6 +126,7 @@ export function AdminDashboard({
   onUpdateOrder,
   onSaveSupplier,
   onDeleteSupplier,
+  onSendAdminChatReply,
 }: AdminDashboardProps) {
   const [activeTab, setActiveTab] = useState<AdminTab>("Ringkasan");
   const [orderTypeFilter, setOrderTypeFilter] = useState("Semua");
@@ -115,6 +137,7 @@ export function AdminDashboard({
   const [productForm, setProductForm] =
     useState<ProductFormState>(BLANK_PRODUCT_FORM);
   const [savingProduct, setSavingProduct] = useState(false);
+  const [failedPreviewUrl, setFailedPreviewUrl] = useState<string | null>(null);
 
   const [supplierModalOpen, setSupplierModalOpen] = useState(false);
   const [editingSupplierId, setEditingSupplierId] = useState<string | null>(
@@ -123,6 +146,10 @@ export function AdminDashboard({
   const [supplierForm, setSupplierForm] =
     useState<SupplierFormState>(BLANK_SUPPLIER_FORM);
   const [savingSupplier, setSavingSupplier] = useState(false);
+
+  const [selectedSessionId, setSelectedSessionId] = useState<string>("");
+  const [replyDraft, setReplyDraft] = useState("");
+  const [sendingReply, setSendingReply] = useState(false);
 
   const productById = useMemo(() => {
     const map = new Map<string, Product>();
@@ -186,9 +213,10 @@ export function AdminDashboard({
   const loyalCustomers: LoyalCustomer[] = useMemo(() => {
     const map = new Map<string, LoyalCustomer>();
     orders.forEach((order) => {
+      const meta = parseOrderMeta(order);
       const phoneKey = order.customer_phone.trim();
       const current = map.get(phoneKey) || {
-        name: order.customer_name,
+        name: meta.customerName,
         phone: order.customer_phone,
         count: 0,
         total: 0,
@@ -205,14 +233,81 @@ export function AdminDashboard({
   const filteredOrders = useMemo(
     () =>
       orders.filter((o) => {
+        const meta = parseOrderMeta(o);
         const matchType =
-          orderTypeFilter === "Semua" || o.order_type === orderTypeFilter;
+          orderTypeFilter === "Semua" ||
+          (orderTypeFilter === "Delivery"
+            ? meta.isDelivery
+            : !meta.isDelivery && o.order_type === orderTypeFilter);
         const matchStatus =
           orderStatusFilter === "Semua Status" ||
           o.order_status === orderStatusFilter;
         return matchType && matchStatus;
       }),
     [orders, orderTypeFilter, orderStatusFilter]
+  );
+
+  const chatThreads = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        sessionId: string;
+        customerName: string;
+        customerContact: string;
+        orderCode: string;
+        messages: ChatMessage[];
+        lastMessageAt: string;
+        hasAdminReply: boolean;
+      }
+    >();
+
+    chatMessages.forEach((msg) => {
+      const existing = map.get(msg.session_id) || {
+        sessionId: msg.session_id,
+        customerName: msg.customer_name || "Pelanggan",
+        customerContact: msg.customer_contact || "-",
+        orderCode: msg.order_code || "",
+        messages: [],
+        lastMessageAt: msg.created_at,
+        hasAdminReply: false,
+      };
+      if (msg.sender === "customer" && msg.customer_name) {
+        existing.customerName = msg.customer_name;
+      }
+      if (msg.sender === "customer" && msg.customer_contact) {
+        existing.customerContact = msg.customer_contact;
+      }
+      if (msg.order_code) {
+        existing.orderCode = msg.order_code;
+      }
+      if (msg.sender === "admin") {
+        existing.hasAdminReply = true;
+      }
+      existing.messages.push(msg);
+      existing.lastMessageAt = msg.created_at;
+      map.set(msg.session_id, existing);
+    });
+
+    return Array.from(map.values()).sort((a, b) =>
+      b.lastMessageAt.localeCompare(a.lastMessageAt)
+    );
+  }, [chatMessages]);
+
+  const activeThread = useMemo(() => {
+    if (!chatThreads.length) return null;
+    return (
+      chatThreads.find((t) => t.sessionId === selectedSessionId) ||
+      chatThreads[0]
+    );
+  }, [chatThreads, selectedSessionId]);
+
+  const pendingChatCount = useMemo(
+    () =>
+      chatThreads.filter(
+        (t) =>
+          t.messages.some((m) => m.sender === "customer") && !t.hasAdminReply
+      ).length,
+    [chatThreads]
   );
 
   const categorySuggestions = useMemo(
@@ -229,37 +324,45 @@ export function AdminDashboard({
   const openAddProduct = () => {
     setEditingProductId(null);
     setProductForm(BLANK_PRODUCT_FORM);
+    setFailedPreviewUrl(null);
     setProductModalOpen(true);
   };
 
   const openEditProduct = (product: Product) => {
+    const parsed = parseProductDescription(product.description);
     setEditingProductId(product.id);
     setProductForm({
       name: product.name,
       category: product.category,
-      description: product.description || "",
+      description: parsed.description,
+      po_note: parsed.poNote,
       price: String(product.price),
       stock_stand: String(product.stock_stand),
       is_po_open: product.is_po_open,
       is_signature: product.is_signature,
       image_url: product.image_url || "",
     });
+    setFailedPreviewUrl(null);
     setProductModalOpen(true);
   };
 
   const handleProductSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setSavingProduct(true);
+    const composedDescription = composeProductDescription(
+      productForm.description,
+      productForm.po_note
+    );
     const ok = await onSaveProduct(
       {
         name: productForm.name.trim(),
         category: productForm.category.trim() || "Cake & Tart",
-        description: productForm.description.trim(),
+        description: composedDescription,
         price: Number(productForm.price),
         stock_stand: Math.max(0, Number(productForm.stock_stand)),
         is_po_open: productForm.is_po_open,
         is_signature: productForm.is_signature,
-        image_url: productForm.image_url.trim(),
+        image_url: normalizeImageUrl(productForm.image_url),
       },
       editingProductId || undefined
     );
@@ -312,6 +415,21 @@ export function AdminDashboard({
     }
   };
 
+  const handleSendReply = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!activeThread || !replyDraft.trim()) return;
+    setSendingReply(true);
+    await onSendAdminChatReply({
+      session_id: activeThread.sessionId,
+      customer_name: activeThread.customerName,
+      customer_contact: activeThread.customerContact,
+      order_code: activeThread.orderCode,
+      message: replyDraft.trim(),
+    });
+    setReplyDraft("");
+    setSendingReply(false);
+  };
+
   const initials = (name: string) =>
     name
       .trim()
@@ -356,23 +474,23 @@ export function AdminDashboard({
 
   return (
     <div className="min-h-screen bg-[#FFFDF9] text-[#32271f]">
-      <aside className="fixed inset-y-0 left-0 hidden w-[244px] flex-col border-r border-[#F3E8E2] bg-white px-5 py-6 lg:flex">
+      <aside className="fixed inset-y-0 left-0 hidden w-[248px] flex-col border-r border-[#F3E8E2] bg-white px-5 py-6 lg:flex">
         <div className="flex items-center gap-2.5">
           <span className="grid h-10 w-10 place-items-center rounded-full bg-[#6F4E37] text-white">
             <CakeSlice size={19} />
           </span>
           <div>
-            <strong className="block font-serif text-[17px] leading-5">
-              crumb <span className="text-[#8B5A2B]">&amp; cream</span>
+            <strong className="block font-serif text-[19px] leading-5">
+              Sweetly
             </strong>
-            <small className="text-[9px] tracking-[.16em] text-[#9c8879]">
-              ADMIN STUDIO
+            <small className="text-[9px] font-semibold tracking-[.18em] text-[#8B5A2B]">
+              HOMEMADE DESSERT
             </small>
           </div>
         </div>
 
         <div className="mt-9 text-[9px] font-bold uppercase tracking-[.19em] text-[#ae9d90]">
-          Navigasi Admin
+          Panel Admin
         </div>
 
         <nav className="mt-3 space-y-1">
@@ -399,6 +517,11 @@ export function AdminDashboard({
                   {lowStockProducts.length}
                 </span>
               )}
+              {tab.id === "Pesan" && pendingChatCount > 0 && (
+                <span className="ml-auto rounded-full bg-[#FFE4E6] px-2 py-0.5 text-[10px] text-[#E11D48]">
+                  {pendingChatCount}
+                </span>
+              )}
             </button>
           ))}
         </nav>
@@ -411,8 +534,8 @@ export function AdminDashboard({
             Sinkronisasi Real-Time
           </strong>
           <p className="mt-1 text-[10px] leading-4 text-[#948073]">
-            Perubahan stok, pesanan, dan pemasok otomatis diperbarui langsung
-            ke katalog pelanggan.
+            Perubahan stok, status PO, pesanan, dan pemasok langsung tampil ke
+            halaman pelanggan Sweetly.
           </p>
         </div>
 
@@ -426,7 +549,7 @@ export function AdminDashboard({
         </button>
       </aside>
 
-      <div className="lg:pl-[244px]">
+      <div className="lg:pl-[248px]">
         <header className="sticky top-0 z-20 flex h-[66px] items-center justify-between border-b border-[#F3E8E2] bg-white/95 px-5 backdrop-blur sm:px-8">
           <div className="flex items-center gap-3">
             <span className="grid h-9 w-9 place-items-center rounded-xl bg-[#f7eee8] text-[#6F4E37] lg:hidden">
@@ -436,9 +559,7 @@ export function AdminDashboard({
               <p className="text-[10px] text-[#9a897d]">
                 Selamat datang kembali,
               </p>
-              <strong className="text-sm text-[#4d3b2e]">
-                Admin Crumb &amp; Cream
-              </strong>
+              <strong className="text-sm text-[#4d3b2e]">Admin Sweetly</strong>
             </div>
           </div>
 
@@ -470,6 +591,9 @@ export function AdminDashboard({
               }`}
             >
               {tab.label}
+              {tab.id === "Pesan" && pendingChatCount > 0
+                ? ` (${pendingChatCount})`
+                : ""}
             </button>
           ))}
         </div>
@@ -478,7 +602,7 @@ export function AdminDashboard({
           <div className="mb-7 flex flex-wrap items-end justify-between gap-3">
             <div>
               <div className="flex items-center gap-2 text-[10px] font-semibold uppercase tracking-[.16em] text-[#8B5A2B]">
-                <span>Studio Admin</span>
+                <span>Sweetly Admin</span>
                 <ChevronRight size={12} />
                 <span className="text-[#85766b]">{activeTab}</span>
               </div>
@@ -486,14 +610,16 @@ export function AdminDashboard({
                 {activeTab === "Ringkasan"
                   ? "Dashboard Analitik"
                   : activeTab === "Pesanan"
-                    ? "Manajemen Pesanan & Pembayaran"
+                    ? "Manajemen Pesanan & Pengiriman"
                     : activeTab === "Produk"
-                      ? "Manajemen Produk, Stok & PO"
-                      : "Manajemen Bahan Baku & Pemasok"}
+                      ? "Manajemen Produk, Stok & Jadwal PO"
+                      : activeTab === "Pesan"
+                        ? "Pesan & Chat Pelanggan"
+                        : "Manajemen Bahan Baku & Pemasok"}
               </h1>
               <p className="mt-1 text-xs text-[#98867a]">
-                Pantau performa penjualan, pesanan masuk, ketersediaan stand,
-                dan stok bahan baku.
+                Kelola operasional Sweetly secara real-time untuk Stand,
+                Delivery, dan Pre-Order per batch.
               </p>
             </div>
 
@@ -554,7 +680,7 @@ export function AdminDashboard({
                         Pesanan Terbaru
                       </h2>
                       <p className="mt-0.5 text-[11px] text-[#9a897e]">
-                        Transaksi PO dan Stand terkini
+                        Transaksi Stand, Delivery, dan PO terkini
                       </p>
                     </div>
                     <button
@@ -576,36 +702,41 @@ export function AdminDashboard({
                         </tr>
                       </thead>
                       <tbody>
-                        {orders.slice(0, 5).map((o) => (
-                          <tr
-                            key={o.id}
-                            className="border-t border-[#f4efeb] text-xs"
-                          >
-                            <td className="px-5 py-3.5 font-mono font-semibold text-[#6F4E37]">
-                              {o.order_code}
-                              <span className="mt-0.5 block font-sans text-[10px] font-normal text-[#a59487]">
-                                {formatDateLabel(o.created_at)}
-                              </span>
-                            </td>
-                            <td className="px-3 py-3.5">
-                              <strong className="font-medium text-[#4b382c]">
-                                {o.customer_name}
-                              </strong>
-                              <span className="mt-0.5 block text-[10px] text-[#a39386]">
-                                {o.order_type} · Ambil{" "}
-                                {formatDateLabel(o.pickup_date)}
-                              </span>
-                            </td>
-                            <td className="px-3 py-3.5 font-semibold text-[#4b382c]">
-                              {formatRupiah(o.total_amount)}
-                            </td>
-                            <td className="px-5 py-3.5">
-                              <span className="rounded-full bg-[#faf1e9] px-2.5 py-1 text-[10px] font-semibold text-[#6F4E37]">
-                                {o.order_status}
-                              </span>
-                            </td>
-                          </tr>
-                        ))}
+                        {orders.slice(0, 5).map((o) => {
+                          const meta = parseOrderMeta(o);
+                          return (
+                            <tr
+                              key={o.id}
+                              className="border-t border-[#f4efeb] text-xs"
+                            >
+                              <td className="px-5 py-3.5 font-mono font-semibold text-[#6F4E37]">
+                                {o.order_code}
+                                <span className="mt-0.5 block font-sans text-[10px] font-normal text-[#a59487]">
+                                  {formatDateLabel(o.created_at)}
+                                </span>
+                              </td>
+                              <td className="px-3 py-3.5">
+                                <strong className="font-medium text-[#4b382c]">
+                                  {meta.customerName}
+                                </strong>
+                                <span className="mt-0.5 block text-[10px] text-[#a39386]">
+                                  {meta.displayMethod} ·{" "}
+                                  {meta.isTentativePoDate
+                                    ? "Tentatif PO"
+                                    : formatDateLabel(o.pickup_date)}
+                                </span>
+                              </td>
+                              <td className="px-3 py-3.5 font-semibold text-[#4b382c]">
+                                {formatRupiah(o.total_amount)}
+                              </td>
+                              <td className="px-5 py-3.5">
+                                <span className="rounded-full bg-[#faf1e9] px-2.5 py-1 text-[10px] font-semibold text-[#6F4E37]">
+                                  {o.order_status}
+                                </span>
+                              </td>
+                            </tr>
+                          );
+                        })}
                       </tbody>
                     </table>
                     {!orders.length && (
@@ -665,7 +796,7 @@ export function AdminDashboard({
                       Pelanggan Loyal
                     </h2>
                     <p className="mt-0.5 text-[11px] text-[#9a897e]">
-                      Rekap transaksi &amp; total belanja pelanggan
+                      Rekap transaksi &amp; total belanja pelanggan Sweetly
                     </p>
                   </div>
                   <div className="overflow-x-auto">
@@ -765,7 +896,8 @@ export function AdminDashboard({
                     Daftar Pesanan Masuk
                   </h2>
                   <p className="text-[11px] text-[#9a897e]">
-                    Filter berdasarkan tipe PO/Stand atau status pesanan.
+                    Filter berdasarkan metode (Stand, PO, Delivery) dan status
+                    pesanan.
                   </p>
                 </div>
 
@@ -774,11 +906,12 @@ export function AdminDashboard({
                     value={orderTypeFilter}
                     onChange={(e) => setOrderTypeFilter(e.target.value)}
                     className="rounded-full border border-[#F3E8E2] bg-white px-3.5 py-2 text-xs text-[#4b382c]"
-                    aria-label="Filter tipe pesanan"
+                    aria-label="Filter metode pesanan"
                   >
-                    <option value="Semua">Semua Tipe</option>
-                    <option value="PO">PO</option>
+                    <option value="Semua">Semua Metode</option>
                     <option value="Stand">Stand</option>
+                    <option value="PO">PO</option>
+                    <option value="Delivery">Delivery</option>
                   </select>
 
                   <select
@@ -798,14 +931,14 @@ export function AdminDashboard({
               </div>
 
               <div className="overflow-x-auto">
-                <table className="w-full min-w-[1040px] text-left">
+                <table className="w-full min-w-[1060px] text-left">
                   <thead className="bg-[#fcfaf8] text-[10px] uppercase tracking-[.1em] text-[#a8998d]">
                     <tr>
                       <th className="px-4 py-3">Kode &amp; Tanggal</th>
-                      <th className="px-4 py-3">Pelanggan</th>
+                      <th className="px-4 py-3">Pelanggan &amp; Alamat</th>
                       <th className="px-4 py-3">Item Pesanan</th>
-                      <th className="px-4 py-3">Tipe</th>
-                      <th className="px-4 py-3">Ambil</th>
+                      <th className="px-4 py-3">Metode</th>
+                      <th className="px-4 py-3">Jadwal</th>
                       <th className="px-4 py-3">Total</th>
                       <th className="px-4 py-3">Pembayaran</th>
                       <th className="px-4 py-3">Status Pesanan</th>
@@ -814,6 +947,7 @@ export function AdminDashboard({
                   <tbody>
                     {filteredOrders.map((order) => {
                       const orderedLines = itemsByOrderId.get(order.id) || [];
+                      const meta = parseOrderMeta(order);
                       return (
                         <tr
                           key={order.id}
@@ -827,13 +961,21 @@ export function AdminDashboard({
                               {formatDateLabel(order.created_at)}
                             </span>
                           </td>
-                          <td className="px-4 py-3.5">
+                          <td className="max-w-[240px] px-4 py-3.5">
                             <strong className="block font-medium text-[#32271f]">
-                              {order.customer_name}
+                              {meta.customerName}
                             </strong>
                             <span className="mt-0.5 block text-[10px] text-[#9e8c80]">
                               {order.customer_phone}
                             </span>
+                            {meta.isDelivery && meta.deliveryAddress && (
+                              <span className="mt-1.5 block rounded-lg bg-[#faf3ed] px-2 py-1 text-[10px] leading-4 text-[#6d5b4e]">
+                                Alamat: {meta.deliveryAddress}
+                                {meta.deliveryNote
+                                  ? ` · Patokan: ${meta.deliveryNote}`
+                                  : ""}
+                              </span>
+                            )}
                           </td>
                           <td className="px-4 py-3.5 text-[11px] text-[#6d5b4e]">
                             {orderedLines.length > 0 ? (
@@ -849,12 +991,24 @@ export function AdminDashboard({
                             )}
                           </td>
                           <td className="px-4 py-3.5">
-                            <span className="rounded-full bg-[#f8f0ea] px-2.5 py-1 text-[10px] font-semibold text-[#6F4E37]">
-                              {order.order_type}
+                            <span
+                              className={`rounded-full px-2.5 py-1 text-[10px] font-semibold ${
+                                meta.isDelivery
+                                  ? "bg-[#FFE4E6] text-[#E11D48]"
+                                  : "bg-[#f8f0ea] text-[#6F4E37]"
+                              }`}
+                            >
+                              {meta.displayMethod}
                             </span>
                           </td>
                           <td className="px-4 py-3.5 text-[11px]">
-                            {formatDateLabel(order.pickup_date)}
+                            {meta.isTentativePoDate ? (
+                              <span className="text-[#8B5A2B]">
+                                Tentatif (batch PO)
+                              </span>
+                            ) : (
+                              formatDateLabel(order.pickup_date)
+                            )}
                           </td>
                           <td className="px-4 py-3.5 font-semibold text-[#32271f]">
                             {formatRupiah(order.total_amount)}
@@ -916,138 +1070,322 @@ export function AdminDashboard({
             <div className="overflow-hidden rounded-2xl border border-[#F3E8E2] bg-white">
               <div className="border-b border-[#F3E8E2] px-5 py-4">
                 <h2 className="font-serif text-lg text-[#4b382c]">
-                  Katalog Produk Dessert
+                  Katalog Produk &amp; Jadwal Batch PO
                 </h2>
                 <p className="text-[11px] text-[#9a897e]">
-                  Tambah, ubah, hapus produk, atur stok stand, dan toggle cepat
-                  Open PO / Signature.
+                  Toggle cepat Buka PO / Tutup PO kapan saja, atur stok stand,
+                  dan tambahkan catatan jadwal batch PO per produk.
                 </p>
               </div>
 
               <div className="overflow-x-auto">
-                <table className="w-full min-w-[980px] text-left">
+                <table className="w-full min-w-[1040px] text-left">
                   <thead className="bg-[#fcfaf8] text-[10px] uppercase tracking-[.1em] text-[#a8998d]">
                     <tr>
                       <th className="px-5 py-3">Produk</th>
                       <th className="px-4 py-3">Harga</th>
                       <th className="px-4 py-3">Stok Stand</th>
-                      <th className="px-4 py-3">Jadwal PO</th>
+                      <th className="px-4 py-3">Status PO</th>
+                      <th className="px-4 py-3">Catatan Jadwal / Batch PO</th>
                       <th className="px-4 py-3">Signature</th>
                       <th className="px-5 py-3">Aksi</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {products.map((product) => (
-                      <tr
-                        key={product.id}
-                        className="border-t border-[#f4efeb] text-xs"
-                      >
-                        <td className="px-5 py-3.5">
-                          <div className="flex items-center gap-3">
-                            <ProductImage
-                              src={product.image_url}
-                              category={product.category}
-                              alt={product.name}
-                              className="h-11 w-11 shrink-0 rounded-xl object-cover"
-                            />
-                            <div>
-                              <strong className="block text-xs text-[#32271f]">
-                                {product.name}
-                              </strong>
-                              <span className="text-[10px] text-[#9e8c80]">
-                                {product.category}
-                              </span>
+                    {products.map((product) => {
+                      const parsed = parseProductDescription(
+                        product.description
+                      );
+                      return (
+                        <tr
+                          key={product.id}
+                          className="border-t border-[#f4efeb] text-xs"
+                        >
+                          <td className="px-5 py-3.5">
+                            <div className="flex items-center gap-3">
+                              <ProductImage
+                                src={product.image_url}
+                                category={product.category}
+                                alt={product.name}
+                                className="h-11 w-11 shrink-0 rounded-xl object-cover"
+                              />
+                              <div>
+                                <strong className="block text-xs text-[#32271f]">
+                                  {product.name}
+                                </strong>
+                                <span className="text-[10px] text-[#9e8c80]">
+                                  {product.category}
+                                </span>
+                              </div>
                             </div>
-                          </div>
-                        </td>
-                        <td className="px-4 py-3.5 font-semibold text-[#6F4E37]">
-                          {formatRupiah(product.price)}
-                        </td>
-                        <td className="px-4 py-3.5">
-                          <div className="inline-flex items-center gap-1.5 rounded-full border border-[#F3E8E2] bg-[#FFFDF9] px-2 py-1">
+                          </td>
+                          <td className="px-4 py-3.5 font-semibold text-[#6F4E37]">
+                            {formatRupiah(product.price)}
+                          </td>
+                          <td className="px-4 py-3.5">
+                            <div className="inline-flex items-center gap-1.5 rounded-full border border-[#F3E8E2] bg-[#FFFDF9] px-2 py-1">
+                              <button
+                                type="button"
+                                onClick={() => void onAdjustStock(product, -1)}
+                                disabled={product.stock_stand <= 0}
+                                className="grid h-5 w-5 place-items-center rounded-full bg-[#f7eee8] text-[#6F4E37] disabled:opacity-40"
+                                aria-label={`Kurangi stok ${product.name}`}
+                              >
+                                <Minus size={11} />
+                              </button>
+                              <span
+                                className={`min-w-12 text-center text-[11px] font-semibold ${
+                                  product.stock_stand <= 5
+                                    ? "text-[#E11D48]"
+                                    : "text-[#568261]"
+                                }`}
+                              >
+                                {product.stock_stand} pcs
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => void onAdjustStock(product, 1)}
+                                className="grid h-5 w-5 place-items-center rounded-full bg-[#6F4E37] text-white"
+                                aria-label={`Tambah stok ${product.name}`}
+                              >
+                                <Plus size={11} />
+                              </button>
+                            </div>
+                          </td>
+                          <td className="px-4 py-3.5">
                             <button
                               type="button"
-                              onClick={() => void onAdjustStock(product, -1)}
-                              disabled={product.stock_stand <= 0}
-                              className="grid h-5 w-5 place-items-center rounded-full bg-[#f7eee8] text-[#6F4E37] disabled:opacity-40"
-                              aria-label={`Kurangi stok ${product.name}`}
-                            >
-                              <Minus size={11} />
-                            </button>
-                            <span
-                              className={`min-w-12 text-center text-[11px] font-semibold ${
-                                product.stock_stand <= 5
-                                  ? "text-[#E11D48]"
-                                  : "text-[#568261]"
+                              onClick={() =>
+                                void onToggleProduct(product, "is_po_open")
+                              }
+                              className={`rounded-full px-3 py-1.5 text-[10px] font-semibold transition ${
+                                product.is_po_open
+                                  ? "bg-[#edf5ee] text-[#568261] hover:bg-[#e1efe3]"
+                                  : "bg-[#f1edeb] text-[#8d7b6e] hover:bg-[#e6dfdb]"
                               }`}
                             >
-                              {product.stock_stand} pcs
-                            </span>
+                              {product.is_po_open ? "Buka PO" : "Tutup PO"}
+                            </button>
+                          </td>
+                          <td className="max-w-[240px] px-4 py-3.5 text-[11px] text-[#6d5b4e]">
+                            {parsed.poNote ? (
+                              <span className="block truncate" title={parsed.poNote}>
+                                {parsed.poNote}
+                              </span>
+                            ) : (
+                              <span className="text-[#b1a195]">
+                                Belum ada catatan
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-4 py-3.5">
                             <button
                               type="button"
-                              onClick={() => void onAdjustStock(product, 1)}
-                              className="grid h-5 w-5 place-items-center rounded-full bg-[#6F4E37] text-white"
-                              aria-label={`Tambah stok ${product.name}`}
+                              onClick={() =>
+                                void onToggleProduct(product, "is_signature")
+                              }
+                              className={`rounded-full px-3 py-1.5 text-[10px] font-semibold transition ${
+                                product.is_signature
+                                  ? "bg-[#FFE4E6] text-[#E11D48]"
+                                  : "bg-[#f1edeb] text-[#8d7b6e]"
+                              }`}
                             >
-                              <Plus size={11} />
+                              {product.is_signature ? "Signature" : "Reguler"}
                             </button>
-                          </div>
-                        </td>
-                        <td className="px-4 py-3.5">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void onToggleProduct(product, "is_po_open")
-                            }
-                            className={`rounded-full px-3 py-1.5 text-[10px] font-semibold transition ${
-                              product.is_po_open
-                                ? "bg-[#edf5ee] text-[#568261]"
-                                : "bg-[#f1edeb] text-[#8d7b6e]"
-                            }`}
-                          >
-                            {product.is_po_open ? "Open PO" : "PO Tutup"}
-                          </button>
-                        </td>
-                        <td className="px-4 py-3.5">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void onToggleProduct(product, "is_signature")
-                            }
-                            className={`rounded-full px-3 py-1.5 text-[10px] font-semibold transition ${
-                              product.is_signature
-                                ? "bg-[#FFE4E6] text-[#E11D48]"
-                                : "bg-[#f1edeb] text-[#8d7b6e]"
-                            }`}
-                          >
-                            {product.is_signature ? "Signature" : "Reguler"}
-                          </button>
-                        </td>
-                        <td className="px-5 py-3.5">
-                          <div className="flex gap-2">
-                            <button
-                              type="button"
-                              onClick={() => openEditProduct(product)}
-                              className="inline-flex items-center gap-1 rounded-lg border border-[#F3E8E2] px-3 py-1.5 text-[11px] font-semibold text-[#6F4E37] transition hover:bg-[#faf6f2]"
-                            >
-                              <Pencil size={12} /> Edit
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void onDeleteProduct(product)}
-                              className="grid h-8 w-8 place-items-center rounded-lg border border-[#FFE4E6] text-[#E11D48] transition hover:bg-[#FFF1F2]"
-                              aria-label={`Hapus ${product.name}`}
-                            >
-                              <Trash2 size={14} />
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
+                          </td>
+                          <td className="px-5 py-3.5">
+                            <div className="flex gap-2">
+                              <button
+                                type="button"
+                                onClick={() => openEditProduct(product)}
+                                className="inline-flex items-center gap-1 rounded-lg border border-[#F3E8E2] px-3 py-1.5 text-[11px] font-semibold text-[#6F4E37] transition hover:bg-[#faf6f2]"
+                              >
+                                <Pencil size={12} /> Edit
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void onDeleteProduct(product)}
+                                className="grid h-8 w-8 place-items-center rounded-lg border border-[#FFE4E6] text-[#E11D48] transition hover:bg-[#FFF1F2]"
+                                aria-label={`Hapus ${product.name}`}
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
                 {!products.length && (
                   <Empty text="Belum ada produk. Tambahkan menu dessert pertamamu." />
+                )}
+              </div>
+            </div>
+          )}
+
+          {activeTab === "Pesan" && (
+            <div className="grid gap-5 lg:grid-cols-[320px_1fr]">
+              <div className="overflow-hidden rounded-2xl border border-[#F3E8E2] bg-white">
+                <div className="border-b border-[#F3E8E2] px-5 py-4">
+                  <div className="flex items-center justify-between">
+                    <h2 className="font-serif text-lg text-[#4b382c]">
+                      Percakapan Masuk
+                    </h2>
+                    <span className="rounded-full bg-[#faf3ed] px-2.5 py-1 text-[10px] font-semibold text-[#8B5A2B]">
+                      {chatSource === "supabase" ? "Supabase" : "Lokal"}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 text-[11px] text-[#9a897e]">
+                    Pilih pelanggan untuk melihat &amp; membalas pesan.
+                  </p>
+                </div>
+
+                <div className="divide-y divide-[#f4efeb]">
+                  {chatThreads.map((thread) => {
+                    const isSelected =
+                      activeThread?.sessionId === thread.sessionId;
+                    const lastMsg =
+                      thread.messages[thread.messages.length - 1];
+                    return (
+                      <button
+                        type="button"
+                        key={thread.sessionId}
+                        onClick={() => setSelectedSessionId(thread.sessionId)}
+                        className={`w-full px-5 py-3.5 text-left transition ${
+                          isSelected ? "bg-[#faf2ec]" : "hover:bg-[#fcfaf8]"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <strong className="truncate text-xs text-[#32271f]">
+                            {thread.customerName}
+                          </strong>
+                          {!thread.hasAdminReply &&
+                            thread.messages.some(
+                              (m) => m.sender === "customer"
+                            ) && (
+                              <span className="rounded-full bg-[#FFE4E6] px-2 py-0.5 text-[9px] font-bold text-[#E11D48]">
+                                Perlu Balas
+                              </span>
+                            )}
+                        </div>
+                        <span className="mt-0.5 block text-[10px] text-[#8B5A2B]">
+                          {thread.customerContact}
+                          {thread.orderCode ? ` · ${thread.orderCode}` : ""}
+                        </span>
+                        {lastMsg && (
+                          <p className="mt-1 truncate text-[11px] text-[#8d7b6e]">
+                            {lastMsg.message}
+                          </p>
+                        )}
+                      </button>
+                    );
+                  })}
+                  {!chatThreads.length && (
+                    <Empty text="Belum ada pesan masuk dari pelanggan." />
+                  )}
+                </div>
+              </div>
+
+              <div className="flex min-h-[440px] flex-col overflow-hidden rounded-2xl border border-[#F3E8E2] bg-white">
+                {activeThread ? (
+                  <>
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#F3E8E2] px-5 py-4">
+                      <div>
+                        <h3 className="font-serif text-lg text-[#4b382c]">
+                          {activeThread.customerName}
+                        </h3>
+                        <p className="text-[11px] text-[#8c786a]">
+                          Kontak: {activeThread.customerContact}
+                          {activeThread.orderCode
+                            ? ` · Kode Pesanan: ${activeThread.orderCode}`
+                            : ""}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex-1 space-y-3 overflow-y-auto bg-[#FFFDF9] p-5">
+                      {activeThread.messages.map((msg) => {
+                        const isAdmin = msg.sender === "admin";
+                        const isBot = msg.sender === "bot";
+                        return (
+                          <div
+                            key={msg.id}
+                            className={`flex ${isAdmin ? "justify-end" : "justify-start"}`}
+                          >
+                            <div
+                              className={`max-w-[78%] rounded-2xl px-4 py-2.5 text-xs leading-5 ${
+                                isAdmin
+                                  ? "bg-[#6F4E37] text-white"
+                                  : isBot
+                                    ? "border border-[#FFE4E6] bg-[#FFF8F8] text-[#6d454d]"
+                                    : "border border-[#F3E8E2] bg-white text-[#32271f]"
+                              }`}
+                            >
+                              <span
+                                className={`mb-1 block text-[10px] font-bold ${
+                                  isAdmin
+                                    ? "text-white/85"
+                                    : isBot
+                                      ? "text-[#E11D48]"
+                                      : "text-[#8B5A2B]"
+                                }`}
+                              >
+                                {isAdmin
+                                  ? "Admin Sweetly"
+                                  : isBot
+                                    ? "Asisten Sweetly / FAQ"
+                                    : activeThread.customerName}
+                              </span>
+                              <p className="whitespace-pre-line">
+                                {msg.message}
+                              </p>
+                              <span
+                                className={`mt-1 block text-[9px] ${
+                                  isAdmin ? "text-white/70" : "text-[#9a877a]"
+                                }`}
+                              >
+                                {formatTimeLabel(msg.created_at)}
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    <form
+                      onSubmit={handleSendReply}
+                      className="flex gap-2 border-t border-[#F3E8E2] bg-white p-4"
+                    >
+                      <input
+                        value={replyDraft}
+                        onChange={(e) => setReplyDraft(e.target.value)}
+                        placeholder={`Balas pesan ke ${activeThread.customerName}...`}
+                        className="field min-w-0 flex-1 rounded-full px-4 py-2.5 text-xs"
+                      />
+                      <button
+                        type="submit"
+                        disabled={sendingReply || !replyDraft.trim()}
+                        className="inline-flex items-center gap-1.5 rounded-full bg-[#6F4E37] px-5 py-2.5 text-xs font-semibold text-white transition hover:bg-[#563b29] disabled:opacity-50"
+                      >
+                        <Send size={14} /> Kirim Balasan
+                      </button>
+                    </form>
+                  </>
+                ) : (
+                  <div className="grid flex-1 place-content-center p-8 text-center">
+                    <MessageCircle
+                      size={30}
+                      className="mx-auto text-[#ba8c73]"
+                    />
+                    <p className="mt-3 font-serif text-xl text-[#4b382c]">
+                      Belum ada percakapan dipilih
+                    </p>
+                    <p className="mt-1 text-xs text-[#8f7d70]">
+                      Pesan dari widget Chat Admin di halaman pelanggan akan
+                      muncul di sini.
+                    </p>
+                  </div>
                 )}
               </div>
             </div>
@@ -1142,8 +1480,8 @@ export function AdminDashboard({
 
       {productModalOpen && (
         <Modal
-          title={editingProductId ? "Edit Produk" : "Tambah Produk Baru"}
-          subtitle="Lengkapi detail menu dessert untuk ditampilkan di katalog."
+          title={editingProductId ? "Edit Produk Sweetly" : "Tambah Produk Baru"}
+          subtitle="Lengkapi detail menu dessert, stok stand, serta catatan jadwal batch PO."
           onClose={() => setProductModalOpen(false)}
         >
           <form
@@ -1213,17 +1551,79 @@ export function AdminDashboard({
               />
             </label>
 
-            <label className="field-label sm:col-span-2">
-              URL foto (Unsplash / HTTPS)
-              <input
-                value={productForm.image_url}
-                onChange={(e) =>
-                  setProductForm({ ...productForm, image_url: e.target.value })
-                }
-                className="field-control"
-                placeholder="https://images.unsplash.com/..."
-              />
-            </label>
+            <div className="sm:col-span-2 space-y-2.5">
+              <label className="field-label">
+                URL atau Path Foto Produk
+                <input
+                  value={productForm.image_url}
+                  onChange={(e) => {
+                    setFailedPreviewUrl(null);
+                    setProductForm({
+                      ...productForm,
+                      image_url: e.target.value,
+                    });
+                  }}
+                  className="field-control"
+                  placeholder="https://images.unsplash.com/... atau /images/brownies.jpg"
+                />
+              </label>
+
+              <p className="text-[10px] leading-4 text-[#8c786a]">
+                Mendukung URL gambar eksternal (HTTPS) maupun path lokal dari
+                folder <code className="rounded bg-[#faf3ed] px-1">public/</code>{" "}
+                (misal: <code className="rounded bg-[#faf3ed] px-1">/images/menu.jpg</code>).
+                Kosongkan untuk memakai gambar default kategori.
+              </p>
+
+              {(() => {
+                const normalizedPreview = normalizeImageUrl(
+                  productForm.image_url
+                );
+                const isUsingFallback =
+                  !normalizedPreview || failedPreviewUrl === normalizedPreview;
+                const previewSrc = isUsingFallback
+                  ? getFallbackImage(productForm.category)
+                  : normalizedPreview;
+
+                return (
+                  <div className="flex items-center gap-3.5 rounded-2xl border border-[#F3E8E2] bg-[#faf3ed] p-3">
+                    <div className="h-20 w-20 shrink-0 overflow-hidden rounded-xl border border-[#e7d6cb] bg-white">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={previewSrc}
+                        alt={productForm.name || "Preview foto dessert"}
+                        onError={() => {
+                          if (normalizedPreview) {
+                            setFailedPreviewUrl(normalizedPreview);
+                          }
+                        }}
+                        className="h-full w-full object-cover"
+                      />
+                    </div>
+                    <div className="min-w-0 flex-1 text-[11px]">
+                      <strong className="block text-[#4b382c]">
+                        Preview Foto Produk
+                      </strong>
+                      {!normalizedPreview ? (
+                        <span className="mt-0.5 block text-[#8c786a]">
+                          Menampilkan foto default untuk kategori{" "}
+                          <strong>{productForm.category}</strong>.
+                        </span>
+                      ) : failedPreviewUrl === normalizedPreview ? (
+                        <span className="mt-0.5 block font-medium text-[#E11D48]">
+                          URL/path foto gagal dimuat — periksa kembali URL atau
+                          path lokalnya. Menampilkan gambar cadangan sementara.
+                        </span>
+                      ) : (
+                        <span className="mt-0.5 block truncate text-[#568261]">
+                          Foto berhasil dimuat ({normalizedPreview})
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
+            </div>
 
             <label className="field-label sm:col-span-2">
               Deskripsi singkat
@@ -1235,8 +1635,20 @@ export function AdminDashboard({
                     description: e.target.value,
                   })
                 }
-                className="field-control min-h-20"
+                className="field-control min-h-16"
                 placeholder="Ceritakan rasa dan tekstur dessert..."
+              />
+            </label>
+
+            <label className="field-label sm:col-span-2">
+              Catatan Jadwal / Batch PO (opsional)
+              <input
+                value={productForm.po_note}
+                onChange={(e) =>
+                  setProductForm({ ...productForm, po_note: e.target.value })
+                }
+                className="field-control"
+                placeholder="Contoh: Batch terbaru — estimasi siap akhir pekan, info pasti via WA/Chat"
               />
             </label>
 
@@ -1252,7 +1664,7 @@ export function AdminDashboard({
                     })
                   }
                 />
-                Open PO
+                Buka Pre-Order (PO)
               </label>
               <label className="flex items-center gap-2 text-xs text-[#4b382c]">
                 <input
@@ -1283,7 +1695,7 @@ export function AdminDashboard({
       {supplierModalOpen && (
         <Modal
           title={editingSupplierId ? "Edit Pemasok" : "Tambah Pemasok"}
-          subtitle="Kelola pemasok bahan baku dan status persediaan."
+          subtitle="Kelola pemasok bahan baku dan status persediaan Sweetly."
           onClose={() => setSupplierModalOpen(false)}
         >
           <form onSubmit={handleSupplierSubmit} className="space-y-3">
