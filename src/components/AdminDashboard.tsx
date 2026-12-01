@@ -627,7 +627,7 @@ export function AdminDashboard({
   };
 
   return (
-    <div className="flex min-h-screen w-full overflow-x-hidden bg-[#FFFDF9] text-[#32271f]">
+    <div className="flex min-h-screen w-full overflow-x-clip bg-[#FFFDF9] text-[#32271f]">
       {/* Mobile Slide-Over Backdrop & Drawer (< lg) */}
       {isSidebarOpen && (
         <div
@@ -638,7 +638,7 @@ export function AdminDashboard({
       )}
 
       <aside
-        className={`fixed inset-y-0 left-0 z-50 flex w-72 max-w-[85vw] flex-col border-r border-[#F3E8E2] bg-white px-5 py-6 shadow-2xl transition-transform duration-300 lg:hidden ${
+        className={`fixed inset-y-0 left-0 z-50 flex h-screen h-[100dvh] w-72 max-w-[85vw] flex-col overflow-y-auto border-r border-[#F3E8E2] bg-white px-5 py-6 shadow-2xl transition-transform duration-300 lg:hidden ${
           isSidebarOpen ? "translate-x-0" : "-translate-x-full"
         }`}
         aria-label="Sidebar Navigasi Mobile"
@@ -738,7 +738,7 @@ export function AdminDashboard({
 
       {/* Desktop Collapsible Sidebar (>= lg) */}
       <aside
-        className={`hidden shrink-0 flex-col border-r border-[#F3E8E2] bg-white py-6 transition-all duration-300 lg:sticky lg:top-0 lg:flex lg:h-screen ${
+        className={`hidden shrink-0 flex-col border-r border-[#F3E8E2] bg-white py-6 transition-all duration-300 lg:sticky lg:top-0 lg:flex lg:h-screen lg:self-start lg:overflow-y-auto ${
           desktopSidebarOpen ? "lg:w-64 lg:px-5" : "lg:w-20 lg:px-3"
         }`}
         aria-label="Sidebar Navigasi Desktop"
@@ -938,7 +938,7 @@ export function AdminDashboard({
           </div>
         </header>
 
-        <main className="mx-auto w-full min-w-0 max-w-[1400px] overflow-x-hidden px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
+        <main className="mx-auto w-full min-w-0 max-w-[1400px] overflow-x-clip px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
           <div className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
             <div className="min-w-0">
               <div className="flex items-center gap-2 text-[10px] font-semibold uppercase tracking-[.16em] text-[#8B5A2B]">
