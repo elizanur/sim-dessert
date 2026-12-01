@@ -117,6 +117,22 @@ export const ORDER_STATUSES: OrderStatus[] = [
   "Selesai",
 ];
 
+export const DELIVERY_SHIPPING_FEE = 10000;
+
+export function getDeliveryShippingFee(method: CheckoutMethod | string): number {
+  return method.trim().toLowerCase() === "delivery" ? DELIVERY_SHIPPING_FEE : 0;
+}
+
+export function getOrderStatusLabel(status: string, method: string): string {
+  if (
+    status === "Siap Diambil" &&
+    method.trim().toLowerCase() === "delivery"
+  ) {
+    return "Siap Diantar";
+  }
+  return status;
+}
+
 export const PAYMENT_STATUSES: PaymentStatus[] = [
   "Menunggu Pembayaran",
   "Lunas",

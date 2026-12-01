@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { CircleHelp, X } from "lucide-react";
+import { CakeSlice, CircleHelp, X } from "lucide-react";
 import { AdminDashboard } from "@/components/AdminDashboard";
 import {
   AdminLoginModal,
@@ -21,6 +21,7 @@ import {
 import { supabase } from "@/lib/supabase";
 import {
   composeOrderCustomerName,
+  getDeliveryShippingFee,
   type CartMap,
   type ChatMessage,
   type DbOrderType,
@@ -30,6 +31,30 @@ import {
   type StockStatus,
   type Supplier,
 } from "@/lib/types";
+
+const ADMIN_SESSION_STORAGE_KEY = "sweetly_admin_session_v1";
+
+function readStoredAdminSession(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return window.localStorage.getItem(ADMIN_SESSION_STORAGE_KEY) === "authenticated";
+  } catch {
+    return false;
+  }
+}
+
+function writeStoredAdminSession(authenticated: boolean) {
+  if (typeof window === "undefined") return;
+  try {
+    if (authenticated) {
+      window.localStorage.setItem(ADMIN_SESSION_STORAGE_KEY, "authenticated");
+    } else {
+      window.localStorage.removeItem(ADMIN_SESSION_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage errors in restricted environments
+  }
+}
 
 async function fetchStudioData() {
   const [productsRes, ordersRes, itemsRes, suppliersRes] = await Promise.all([
@@ -74,6 +99,7 @@ export function SweetlyApp({ mode = "shop" }: SweetlyAppProps) {
   const [notice, setNotice] = useState("");
 
   const [view, setView] = useState<"shop" | "admin">("shop");
+  const [authChecked, setAuthChecked] = useState(false);
   const [adminAuthenticated, setAdminAuthenticated] = useState(false);
   const [loginOpen, setLoginOpen] = useState(false);
   const [cart, setCart] = useState<CartMap>({});
@@ -105,7 +131,16 @@ export function SweetlyApp({ mode = "shop" }: SweetlyAppProps) {
     let active = true;
 
     const loadInitial = async () => {
+      const hasAdminSession = readStoredAdminSession();
       const sid = getOrCreateChatSessionId();
+      if (!active) return;
+
+      if (hasAdminSession) {
+        setAdminAuthenticated(true);
+        setView("admin");
+      }
+      setAuthChecked(true);
+
       const [studioResult, chatResult] = await Promise.all([
         fetchStudioData(),
         loadChatMessages(),
@@ -195,7 +230,13 @@ export function SweetlyApp({ mode = "shop" }: SweetlyAppProps) {
 
   const handleSubmitOrder = async (
     payload: CheckoutPayload
-  ): Promise<{ orderCode?: string; error?: string }> => {
+  ): Promise<{
+    orderCode?: string;
+    subtotal?: number;
+    shippingFee?: number;
+    totalAmount?: number;
+    error?: string;
+  }> => {
     const entries = Object.entries(cart).filter(([, qty]) => qty > 0);
     if (!entries.length) {
       return { error: "Keranjang belanja masih kosong." };
@@ -280,10 +321,12 @@ export function SweetlyApp({ mode = "shop" }: SweetlyAppProps) {
       isTentativePoDate,
     });
 
-    const totalAmount = lines.reduce(
+    const itemsSubtotal = lines.reduce(
       (sum, line) => sum + Number(line.product.price) * line.quantity,
       0
     );
+    const shippingFee = getDeliveryShippingFee(payload.order_method);
+    const totalAmount = itemsSubtotal + shippingFee;
 
     const year = new Date().getFullYear();
     const { count } = await supabase
@@ -363,7 +406,12 @@ export function SweetlyApp({ mode = "shop" }: SweetlyAppProps) {
     }
 
     await refresh();
-    return { orderCode: createdOrder.order_code };
+    return {
+      orderCode: createdOrder.order_code,
+      subtotal: itemsSubtotal,
+      shippingFee,
+      totalAmount,
+    };
   };
 
   const handleLookupOrders = async (rawQuery: string) => {
@@ -640,6 +688,7 @@ export function SweetlyApp({ mode = "shop" }: SweetlyAppProps) {
   };
 
   const handleLogout = () => {
+    writeStoredAdminSession(false);
     setAdminAuthenticated(false);
     setView("shop");
     if (mode === "admin") {
@@ -647,8 +696,31 @@ export function SweetlyApp({ mode = "shop" }: SweetlyAppProps) {
     }
   };
 
+  const handleAdminLoginSuccess = () => {
+    writeStoredAdminSession(true);
+    setLoginOpen(false);
+    setAdminAuthenticated(true);
+    setView("admin");
+  };
+
   const showAdminDashboard =
     mode === "admin" ? adminAuthenticated : view === "admin" && adminAuthenticated;
+
+  if (!authChecked) {
+    return (
+      <main className="grid min-h-screen place-items-center bg-[#FFFDF9] p-6 text-[#32271f]">
+        <div className="flex flex-col items-center gap-3 text-center">
+          <span className="grid h-12 w-12 animate-pulse place-items-center rounded-full bg-[#6F4E37] text-white">
+            <CakeSlice size={22} />
+          </span>
+          <p className="font-serif text-lg text-[#4b382c]">Sweetly</p>
+          <span className="text-xs text-[#8c786a]">
+            Memuat sesi halaman...
+          </span>
+        </div>
+      </main>
+    );
+  }
 
   return (
     <main className="min-h-screen bg-[#FFFDF9] text-[#32271f]">
@@ -669,7 +741,7 @@ export function SweetlyApp({ mode = "shop" }: SweetlyAppProps) {
 
       {mode === "admin" && !adminAuthenticated ? (
         <AdminLoginScreen
-          onSuccess={() => setAdminAuthenticated(true)}
+          onSuccess={handleAdminLoginSuccess}
           onBackToShop={() => router.push("/")}
         />
       ) : showAdminDashboard ? (
@@ -681,6 +753,8 @@ export function SweetlyApp({ mode = "shop" }: SweetlyAppProps) {
           chatMessages={chatMessages}
           chatSource={chatSource}
           onLogout={handleLogout}
+          onRefreshData={refresh}
+          onRefreshChats={refreshChats}
           onSaveProduct={handleSaveProduct}
           onDeleteProduct={handleDeleteProduct}
           onToggleProduct={handleToggleProduct}
@@ -710,11 +784,7 @@ export function SweetlyApp({ mode = "shop" }: SweetlyAppProps) {
       {loginOpen && (
         <AdminLoginModal
           onClose={() => setLoginOpen(false)}
-          onSuccess={() => {
-            setLoginOpen(false);
-            setAdminAuthenticated(true);
-            setView("admin");
-          }}
+          onSuccess={handleAdminLoginSuccess}
         />
       )}
     </main>

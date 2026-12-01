@@ -1,6 +1,12 @@
 "use client";
 
-import { useMemo, useState, type FormEvent, type ReactNode } from "react";
+import {
+  useEffect,
+  useMemo,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from "react";
 import {
   AlertTriangle,
   ArrowRight,
@@ -9,8 +15,11 @@ import {
   ChevronRight,
   Clock3,
   LogOut,
+  Menu,
   MessageCircle,
   Minus,
+  PanelLeftClose,
+  PanelLeftOpen,
   Pencil,
   Plus,
   Send,
@@ -19,12 +28,16 @@ import {
   Trash2,
   Truck,
   Wallet,
+  X,
 } from "lucide-react";
 import { Modal } from "@/components/Modal";
 import { ProductImage } from "@/components/ProductImage";
+import { getActiveSupabaseChatTable } from "@/lib/chatStorage";
+import { supabase } from "@/lib/supabase";
 import {
   BLANK_PRODUCT_FORM,
   BLANK_SUPPLIER_FORM,
+  DELIVERY_SHIPPING_FEE,
   ORDER_STATUSES,
   PAYMENT_STATUSES,
   PRESET_CATEGORIES,
@@ -34,6 +47,7 @@ import {
   formatRupiah,
   formatTimeLabel,
   getFallbackImage,
+  getOrderStatusLabel,
   normalizeImageUrl,
   parseOrderMeta,
   parseProductDescription,
@@ -59,6 +73,8 @@ interface AdminDashboardProps {
   chatMessages: ChatMessage[];
   chatSource: "supabase" | "local";
   onLogout: () => void;
+  onRefreshData?: () => Promise<void>;
+  onRefreshChats?: () => Promise<void>;
   onSaveProduct: (
     payload: {
       name: string;
@@ -107,7 +123,7 @@ const ADMIN_TABS: Array<{ id: AdminTab; label: string; icon: ReactNode }> = [
   { id: "Ringkasan", label: "Ringkasan", icon: <Box size={17} /> },
   { id: "Pesanan", label: "Pesanan", icon: <ShoppingBag size={17} /> },
   { id: "Produk", label: "Produk & PO", icon: <CakeSlice size={17} /> },
-  { id: "Pesan", label: "Chat Pelanggan", icon: <MessageCircle size={17} /> },
+  { id: "Pesan", label: "Chat", icon: <MessageCircle size={17} /> },
   { id: "Pemasok", label: "Pemasok", icon: <Truck size={17} /> },
 ];
 
@@ -119,6 +135,8 @@ export function AdminDashboard({
   chatMessages,
   chatSource,
   onLogout,
+  onRefreshData,
+  onRefreshChats,
   onSaveProduct,
   onDeleteProduct,
   onToggleProduct,
@@ -129,8 +147,106 @@ export function AdminDashboard({
   onSendAdminChatReply,
 }: AdminDashboardProps) {
   const [activeTab, setActiveTab] = useState<AdminTab>("Ringkasan");
+  const [isSidebarOpen, setIsSidebarOpen] = useState(false);
+  const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(true);
   const [orderTypeFilter, setOrderTypeFilter] = useState("Semua");
   const [orderStatusFilter, setOrderStatusFilter] = useState("Semua Status");
+  const [realtimePatch, setRealtimePatch] = useState<{
+    inserted: Record<string, Order>;
+    updated: Record<string, Order>;
+    deletedIds: Record<string, true>;
+  }>({ inserted: {}, updated: {}, deletedIds: {} });
+
+  useEffect(() => {
+    const channel = supabase
+      .channel("admin-realtime")
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "orders" },
+        (payload) => {
+          if (payload.eventType === "INSERT" && payload.new) {
+            const inserted = payload.new as Order;
+            setRealtimePatch((prev) => ({
+              ...prev,
+              inserted: { ...prev.inserted, [inserted.id]: inserted },
+            }));
+          } else if (payload.eventType === "UPDATE" && payload.new) {
+            const updated = payload.new as Order;
+            setRealtimePatch((prev) => ({
+              ...prev,
+              updated: { ...prev.updated, [updated.id]: updated },
+            }));
+          } else if (payload.eventType === "DELETE" && payload.old) {
+            const removed = payload.old as { id?: string };
+            if (removed.id) {
+              const removedId = removed.id;
+              setRealtimePatch((prev) => ({
+                ...prev,
+                deletedIds: { ...prev.deletedIds, [removedId]: true },
+              }));
+            }
+          }
+          if (onRefreshData) {
+            void onRefreshData();
+          }
+        }
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "order_items" },
+        () => {
+          if (onRefreshData) void onRefreshData();
+        }
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "products" },
+        () => {
+          if (onRefreshData) void onRefreshData();
+        }
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "suppliers" },
+        () => {
+          if (onRefreshData) void onRefreshData();
+        }
+      );
+
+    const chatTable = getActiveSupabaseChatTable();
+    if (chatTable) {
+      channel.on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: chatTable },
+        () => {
+          if (onRefreshChats) void onRefreshChats();
+        }
+      );
+    }
+
+    channel.subscribe();
+
+    return () => {
+      void supabase.removeChannel(channel);
+    };
+  }, [onRefreshData, onRefreshChats]);
+
+  const effectiveOrders = useMemo(() => {
+    const baseById = new Map<string, Order>();
+    orders.forEach((order) => {
+      if (!realtimePatch.deletedIds[order.id]) {
+        baseById.set(order.id, realtimePatch.updated[order.id] || order);
+      }
+    });
+    Object.values(realtimePatch.inserted).forEach((inserted) => {
+      if (!realtimePatch.deletedIds[inserted.id] && !baseById.has(inserted.id)) {
+        baseById.set(inserted.id, realtimePatch.updated[inserted.id] || inserted);
+      }
+    });
+    return Array.from(baseById.values()).sort((a, b) =>
+      (b.created_at || "").localeCompare(a.created_at || "")
+    );
+  }, [orders, realtimePatch]);
 
   const [productModalOpen, setProductModalOpen] = useState(false);
   const [editingProductId, setEditingProductId] = useState<string | null>(null);
@@ -171,14 +287,36 @@ export function AdminDashboard({
     return map;
   }, [orderItems, productById]);
 
+  const activeOrdersCount = useMemo(
+    () =>
+      effectiveOrders.filter((order) => order.order_status !== "Selesai")
+        .length,
+    [effectiveOrders]
+  );
+
+  const handleOrderFieldChange = (
+    order: Order,
+    column: "order_status" | "payment_status",
+    value: string
+  ) => {
+    setRealtimePatch((prev) => ({
+      ...prev,
+      updated: {
+        ...prev.updated,
+        [order.id]: { ...order, [column]: value },
+      },
+    }));
+    void onUpdateOrder(order.id, column, value);
+  };
+
   const totalRevenue = useMemo(
     () =>
-      orders
+      effectiveOrders
         .filter(
           (o) => o.payment_status === "Lunas" || o.order_status === "Selesai"
         )
         .reduce((sum, o) => sum + Number(o.total_amount || 0), 0),
-    [orders]
+    [effectiveOrders]
   );
 
   const activePoCount = useMemo(
@@ -212,7 +350,7 @@ export function AdminDashboard({
 
   const loyalCustomers: LoyalCustomer[] = useMemo(() => {
     const map = new Map<string, LoyalCustomer>();
-    orders.forEach((order) => {
+    effectiveOrders.forEach((order) => {
       const meta = parseOrderMeta(order);
       const phoneKey = order.customer_phone.trim();
       const current = map.get(phoneKey) || {
@@ -228,11 +366,11 @@ export function AdminDashboard({
     return Array.from(map.values())
       .sort((a, b) => b.count - a.count || b.total - a.total)
       .slice(0, 6);
-  }, [orders]);
+  }, [effectiveOrders]);
 
   const filteredOrders = useMemo(
     () =>
-      orders.filter((o) => {
+      effectiveOrders.filter((o) => {
         const meta = parseOrderMeta(o);
         const matchType =
           orderTypeFilter === "Semua" ||
@@ -244,7 +382,7 @@ export function AdminDashboard({
           o.order_status === orderStatusFilter;
         return matchType && matchStatus;
       }),
-    [orders, orderTypeFilter, orderStatusFilter]
+    [effectiveOrders, orderTypeFilter, orderStatusFilter]
   );
 
   const chatThreads = useMemo(() => {
@@ -449,9 +587,9 @@ export function AdminDashboard({
     },
     {
       label: "Total Pesanan",
-      value: String(orders.length),
-      desc: `${orders.filter((o) => o.order_type === "PO").length} PO · ${
-        orders.filter((o) => o.order_type === "Stand").length
+      value: String(effectiveOrders.length),
+      desc: `${effectiveOrders.filter((o) => o.order_type === "PO").length} PO · ${
+        effectiveOrders.filter((o) => o.order_type === "Stand").length
       } Stand`,
       icon: <ShoppingBag size={18} />,
       badgeClass: "bg-[#f2effb] text-[#7b6ba5]",
@@ -472,53 +610,93 @@ export function AdminDashboard({
     },
   ];
 
+  const activePageTitle =
+    activeTab === "Ringkasan"
+      ? "Dashboard Analitik"
+      : activeTab === "Pesanan"
+        ? "Manajemen Pesanan & Pengiriman"
+        : activeTab === "Produk"
+          ? "Manajemen Produk, Stok & Jadwal PO"
+          : activeTab === "Pesan"
+            ? "Pesan & Chat Pelanggan"
+            : "Manajemen Bahan Baku & Pemasok";
+
+  const handleSelectTab = (tabId: AdminTab) => {
+    setActiveTab(tabId);
+    setIsSidebarOpen(false);
+  };
+
   return (
-    <div className="min-h-screen bg-[#FFFDF9] text-[#32271f]">
-      <aside className="fixed inset-y-0 left-0 hidden w-[248px] flex-col border-r border-[#F3E8E2] bg-white px-5 py-6 lg:flex">
-        <div className="flex items-center gap-2.5">
-          <span className="grid h-10 w-10 place-items-center rounded-full bg-[#6F4E37] text-white">
-            <CakeSlice size={19} />
-          </span>
-          <div>
-            <strong className="block font-serif text-[19px] leading-5">
-              Sweetly
-            </strong>
-            <small className="text-[9px] font-semibold tracking-[.18em] text-[#8B5A2B]">
-              HOMEMADE DESSERT
-            </small>
+    <div className="flex min-h-screen w-full overflow-x-hidden bg-[#FFFDF9] text-[#32271f]">
+      {/* Mobile Slide-Over Backdrop & Drawer (< lg) */}
+      {isSidebarOpen && (
+        <div
+          className="fixed inset-0 z-40 bg-black/40 backdrop-blur-[1px] lg:hidden"
+          onClick={() => setIsSidebarOpen(false)}
+          aria-hidden="true"
+        />
+      )}
+
+      <aside
+        className={`fixed inset-y-0 left-0 z-50 flex w-72 max-w-[85vw] flex-col border-r border-[#F3E8E2] bg-white px-5 py-6 shadow-2xl transition-transform duration-300 lg:hidden ${
+          isSidebarOpen ? "translate-x-0" : "-translate-x-full"
+        }`}
+        aria-label="Sidebar Navigasi Mobile"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-[#6F4E37] text-white">
+              <CakeSlice size={19} />
+            </span>
+            <div className="min-w-0">
+              <strong className="block truncate font-serif text-[17px] leading-5 tracking-wide text-[#32271f]">
+                SWEETLY ADMIN
+              </strong>
+              <small className="block truncate text-[9px] font-semibold tracking-[.18em] text-[#8B5A2B]">
+                HOMEMADE DESSERT
+              </small>
+            </div>
           </div>
+          <button
+            type="button"
+            onClick={() => setIsSidebarOpen(false)}
+            className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-[#f7eee8] text-[#6F4E37] transition hover:bg-[#efe0d6]"
+            aria-label="Tutup sidebar"
+          >
+            <X size={17} />
+          </button>
         </div>
 
-        <div className="mt-9 text-[9px] font-bold uppercase tracking-[.19em] text-[#ae9d90]">
-          Panel Admin
+        <div className="mt-7 text-[9px] font-bold uppercase tracking-[.19em] text-[#ae9d90]">
+          Menu Navigasi
         </div>
 
-        <nav className="mt-3 space-y-1">
+        <nav className="mt-3 flex-1 space-y-1 overflow-y-auto">
           {ADMIN_TABS.map((tab) => (
             <button
               type="button"
               key={tab.id}
-              onClick={() => setActiveTab(tab.id)}
+              onClick={() => handleSelectTab(tab.id)}
               className={`flex w-full items-center gap-3 rounded-xl px-3.5 py-3 text-left text-xs font-semibold transition ${
                 activeTab === tab.id
                   ? "bg-[#f7eee8] text-[#6F4E37]"
                   : "text-[#897b70] hover:bg-[#faf8f6]"
               }`}
             >
-              {tab.icon}
-              <span>{tab.label}</span>
-              {tab.id === "Pesanan" && orders.length > 0 && (
-                <span className="ml-auto rounded-full bg-[#e6d4c8] px-2 py-0.5 text-[10px] text-[#6F4E37]">
-                  {orders.length}
+              <span className="shrink-0">{tab.icon}</span>
+              <span className="truncate">{tab.label}</span>
+              {tab.id === "Pesanan" && activeOrdersCount > 0 && (
+                <span className="ml-auto shrink-0 rounded-full bg-[#e6d4c8] px-2 py-0.5 text-[10px] text-[#6F4E37]">
+                  {activeOrdersCount}
                 </span>
               )}
               {tab.id === "Produk" && lowStockProducts.length > 0 && (
-                <span className="ml-auto rounded-full bg-[#FFE4E6] px-2 py-0.5 text-[10px] text-[#E11D48]">
+                <span className="ml-auto shrink-0 rounded-full bg-[#FFE4E6] px-2 py-0.5 text-[10px] text-[#E11D48]">
                   {lowStockProducts.length}
                 </span>
               )}
               {tab.id === "Pesan" && pendingChatCount > 0 && (
-                <span className="ml-auto rounded-full bg-[#FFE4E6] px-2 py-0.5 text-[10px] text-[#E11D48]">
+                <span className="ml-auto shrink-0 rounded-full bg-[#FFE4E6] px-2 py-0.5 text-[10px] text-[#E11D48]">
                   {pendingChatCount}
                 </span>
               )}
@@ -526,98 +704,252 @@ export function AdminDashboard({
           ))}
         </nav>
 
-        <div className="mt-auto rounded-2xl border border-[#F3E8E2] bg-[#faf3ed] p-4">
-          <span className="grid h-8 w-8 place-items-center rounded-xl bg-white text-[#E11D48]">
-            <Sparkles size={16} />
-          </span>
-          <strong className="mt-3 block text-xs text-[#634c3c]">
-            Sinkronisasi Real-Time
-          </strong>
-          <p className="mt-1 text-[10px] leading-4 text-[#948073]">
-            Perubahan stok, status PO, pesanan, dan pemasok langsung tampil ke
-            halaman pelanggan Sweetly.
-          </p>
-        </div>
-
-        <button
-          type="button"
-          onClick={onLogout}
-          className="mt-4 flex items-center gap-2 rounded-xl border border-[#F3E8E2] px-3.5 py-2.5 text-xs font-semibold text-[#6F4E37] transition hover:bg-[#faf5f1]"
-        >
-          <LogOut size={16} />
-          Logout ke Toko
-        </button>
-      </aside>
-
-      <div className="lg:pl-[248px]">
-        <header className="sticky top-0 z-20 flex h-[66px] items-center justify-between border-b border-[#F3E8E2] bg-white/95 px-5 backdrop-blur sm:px-8">
-          <div className="flex items-center gap-3">
-            <span className="grid h-9 w-9 place-items-center rounded-xl bg-[#f7eee8] text-[#6F4E37] lg:hidden">
-              <CakeSlice size={18} />
-            </span>
-            <div>
-              <p className="text-[10px] text-[#9a897d]">
-                Selamat datang kembali,
-              </p>
-              <strong className="text-sm text-[#4d3b2e]">Admin Sweetly</strong>
+        <div className="mt-4 space-y-3 border-t border-[#F3E8E2] pt-4">
+          <div className="rounded-2xl border border-[#F3E8E2] bg-[#faf3ed] p-3.5">
+            <div className="flex items-center gap-2.5">
+              <span className="grid h-8 w-8 shrink-0 place-items-center rounded-xl bg-white text-[#E11D48]">
+                <Sparkles size={15} />
+              </span>
+              <div className="min-w-0">
+                <strong className="block truncate text-xs text-[#4b382c]">
+                  Admin Sweetly
+                </strong>
+                <span className="flex items-center gap-1.5 text-[10px] text-[#568261]">
+                  <span className="h-1.5 w-1.5 rounded-full bg-[#64a375]" />
+                  Real-time Supabase
+                </span>
+              </div>
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
-            <span className="hidden items-center gap-1.5 rounded-full bg-[#edf6ed] px-3 py-1.5 text-[10px] font-semibold text-[#568261] sm:flex">
-              <span className="h-1.5 w-1.5 rounded-full bg-[#64a375]" />
-              Real-time Supabase
+          <button
+            type="button"
+            onClick={() => {
+              setIsSidebarOpen(false);
+              onLogout();
+            }}
+            className="flex w-full items-center justify-center gap-2 rounded-xl border border-[#e7d6cb] bg-white px-4 py-2.5 text-xs font-semibold text-[#6F4E37] transition hover:bg-[#faf5f1]"
+          >
+            <LogOut size={15} />
+            <span>Logout</span>
+          </button>
+        </div>
+      </aside>
+
+      {/* Desktop Collapsible Sidebar (>= lg) */}
+      <aside
+        className={`hidden shrink-0 flex-col border-r border-[#F3E8E2] bg-white py-6 transition-all duration-300 lg:sticky lg:top-0 lg:flex lg:h-screen ${
+          desktopSidebarOpen ? "lg:w-64 lg:px-5" : "lg:w-20 lg:px-3"
+        }`}
+        aria-label="Sidebar Navigasi Desktop"
+      >
+        <div
+          className={`flex items-center ${
+            desktopSidebarOpen ? "justify-between gap-2" : "justify-center"
+          }`}
+        >
+          <div className="flex min-w-0 items-center gap-2.5">
+            <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-[#6F4E37] text-white">
+              <CakeSlice size={19} />
             </span>
+            {desktopSidebarOpen && (
+              <div className="min-w-0">
+                <strong className="block truncate font-serif text-[16px] leading-5 tracking-wide text-[#32271f]">
+                  SWEETLY ADMIN
+                </strong>
+                <small className="block truncate text-[9px] font-semibold tracking-[.18em] text-[#8B5A2B]">
+                  HOMEMADE DESSERT
+                </small>
+              </div>
+            )}
+          </div>
+          {desktopSidebarOpen && (
             <button
               type="button"
-              onClick={onLogout}
-              className="flex items-center gap-2 rounded-full border border-[#F3E8E2] bg-white px-3.5 py-2 text-[11px] font-semibold text-[#6F4E37] transition hover:bg-[#faf6f3]"
+              onClick={() => setDesktopSidebarOpen(false)}
+              className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-[#8B5A2B] transition hover:bg-[#faf3ed]"
+              aria-label="Kecilkan sidebar"
+              title="Kecilkan sidebar"
             >
-              <LogOut size={14} /> Logout
+              <PanelLeftClose size={17} />
             </button>
+          )}
+        </div>
+
+        {!desktopSidebarOpen && (
+          <button
+            type="button"
+            onClick={() => setDesktopSidebarOpen(true)}
+            className="mx-auto mt-3 grid h-8 w-8 place-items-center rounded-lg text-[#8B5A2B] transition hover:bg-[#faf3ed]"
+            aria-label="Lebarkan sidebar"
+            title="Lebarkan sidebar"
+          >
+            <PanelLeftOpen size={17} />
+          </button>
+        )}
+
+        {desktopSidebarOpen && (
+          <div className="mt-8 text-[9px] font-bold uppercase tracking-[.19em] text-[#ae9d90]">
+            Menu Navigasi
+          </div>
+        )}
+
+        <nav className="mt-3 flex-1 space-y-1 overflow-y-auto">
+          {ADMIN_TABS.map((tab) => {
+            const badgeCount =
+              tab.id === "Pesanan"
+                ? activeOrdersCount
+                : tab.id === "Produk"
+                  ? lowStockProducts.length
+                  : tab.id === "Pesan"
+                    ? pendingChatCount
+                    : 0;
+            const badgeClass =
+              tab.id === "Pesanan"
+                ? "bg-[#e6d4c8] text-[#6F4E37]"
+                : "bg-[#FFE4E6] text-[#E11D48]";
+
+            return (
+              <button
+                type="button"
+                key={tab.id}
+                onClick={() => handleSelectTab(tab.id)}
+                title={tab.label}
+                className={`relative flex w-full items-center rounded-xl py-3 text-xs font-semibold transition ${
+                  desktopSidebarOpen
+                    ? "gap-3 px-3.5 text-left"
+                    : "justify-center px-2"
+                } ${
+                  activeTab === tab.id
+                    ? "bg-[#f7eee8] text-[#6F4E37]"
+                    : "text-[#897b70] hover:bg-[#faf8f6]"
+                }`}
+              >
+                <span className="shrink-0">{tab.icon}</span>
+                {desktopSidebarOpen && (
+                  <>
+                    <span className="truncate">{tab.label}</span>
+                    {badgeCount > 0 && (
+                      <span
+                        className={`ml-auto shrink-0 rounded-full px-2 py-0.5 text-[10px] ${badgeClass}`}
+                      >
+                        {badgeCount}
+                      </span>
+                    )}
+                  </>
+                )}
+                {!desktopSidebarOpen && badgeCount > 0 && (
+                  <span
+                    className={`absolute right-1.5 top-1.5 h-2 w-2 rounded-full ${
+                      tab.id === "Pesanan" ? "bg-[#8B5A2B]" : "bg-[#E11D48]"
+                    }`}
+                  />
+                )}
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="mt-4 space-y-3 border-t border-[#F3E8E2] pt-4">
+          {desktopSidebarOpen ? (
+            <div className="rounded-2xl border border-[#F3E8E2] bg-[#faf3ed] p-3.5">
+              <div className="flex items-center gap-2.5">
+                <span className="grid h-8 w-8 shrink-0 place-items-center rounded-xl bg-white text-[#E11D48]">
+                  <Sparkles size={15} />
+                </span>
+                <div className="min-w-0">
+                  <strong className="block truncate text-xs text-[#4b382c]">
+                    Admin Sweetly
+                  </strong>
+                  <span className="flex items-center gap-1.5 text-[10px] text-[#568261]">
+                    <span className="h-1.5 w-1.5 rounded-full bg-[#64a375]" />
+                    Sinkron Real-Time
+                  </span>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div
+              className="mx-auto grid h-9 w-9 place-items-center rounded-xl border border-[#F3E8E2] bg-[#faf3ed] text-[#E11D48]"
+              title="Admin Sweetly · Real-time Supabase"
+            >
+              <Sparkles size={15} />
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={onLogout}
+            title="Logout"
+            className={`flex w-full items-center justify-center gap-2 rounded-xl border border-[#e7d6cb] bg-white py-2.5 text-xs font-semibold text-[#6F4E37] transition hover:bg-[#faf5f1] ${
+              desktopSidebarOpen ? "px-3.5" : "px-2"
+            }`}
+          >
+            <LogOut size={15} className="shrink-0" />
+            {desktopSidebarOpen && <span>Logout</span>}
+          </button>
+        </div>
+      </aside>
+
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="sticky top-0 z-20 flex items-center justify-between gap-2 border-b border-[#F3E8E2] bg-white/95 px-4 py-3 backdrop-blur sm:px-6 lg:px-8">
+          <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
+            <button
+              type="button"
+              onClick={() => setIsSidebarOpen(true)}
+              className="grid h-9 w-9 shrink-0 place-items-center rounded-xl border border-[#F3E8E2] bg-white text-[#6F4E37] transition hover:bg-[#faf3ed] lg:hidden"
+              aria-label="Buka menu navigasi"
+            >
+              <Menu size={18} />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setDesktopSidebarOpen((prev) => !prev)}
+              className="hidden h-9 w-9 shrink-0 place-items-center rounded-xl border border-[#F3E8E2] bg-white text-[#6F4E37] transition hover:bg-[#faf3ed] lg:grid"
+              aria-label={
+                desktopSidebarOpen ? "Tutup sidebar" : "Buka sidebar"
+              }
+              title={desktopSidebarOpen ? "Tutup sidebar" : "Buka sidebar"}
+            >
+              {desktopSidebarOpen ? (
+                <PanelLeftClose size={17} />
+              ) : (
+                <PanelLeftOpen size={17} />
+              )}
+            </button>
+
+            <div className="min-w-0">
+              <span className="block truncate text-[10px] font-semibold uppercase tracking-[.14em] text-[#8B5A2B]">
+                Sweetly Admin · {activeTab}
+              </span>
+              <strong className="block truncate font-serif text-base text-[#46352a] sm:text-lg">
+                {activePageTitle}
+              </strong>
+            </div>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-[#edf6ed] px-3 py-1.5 text-[10px] font-semibold text-[#568261]">
+              <span className="h-1.5 w-1.5 rounded-full bg-[#64a375]" />
+              <span className="hidden sm:inline">Realtime</span>
+              <span className="sm:hidden">Live</span>
+            </span>
           </div>
         </header>
 
-        <div className="flex gap-1.5 overflow-x-auto border-b border-[#F3E8E2] bg-white px-4 py-2.5 lg:hidden">
-          {ADMIN_TABS.map((tab) => (
-            <button
-              type="button"
-              key={tab.id}
-              onClick={() => setActiveTab(tab.id)}
-              className={`whitespace-nowrap rounded-full px-4 py-2 text-[11px] font-semibold ${
-                tab.id === activeTab
-                  ? "bg-[#6F4E37] text-white"
-                  : "border border-[#F3E8E2] text-[#88796e]"
-              }`}
-            >
-              {tab.label}
-              {tab.id === "Pesan" && pendingChatCount > 0
-                ? ` (${pendingChatCount})`
-                : ""}
-            </button>
-          ))}
-        </div>
-
-        <main className="mx-auto max-w-[1400px] px-4 py-7 sm:px-8 sm:py-9">
-          <div className="mb-7 flex flex-wrap items-end justify-between gap-3">
-            <div>
+        <main className="mx-auto w-full min-w-0 max-w-[1400px] overflow-x-hidden px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
+          <div className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+            <div className="min-w-0">
               <div className="flex items-center gap-2 text-[10px] font-semibold uppercase tracking-[.16em] text-[#8B5A2B]">
                 <span>Sweetly Admin</span>
                 <ChevronRight size={12} />
                 <span className="text-[#85766b]">{activeTab}</span>
               </div>
-              <h1 className="mt-2 font-serif text-[30px] tracking-tight text-[#46352a] sm:text-[32px]">
-                {activeTab === "Ringkasan"
-                  ? "Dashboard Analitik"
-                  : activeTab === "Pesanan"
-                    ? "Manajemen Pesanan & Pengiriman"
-                    : activeTab === "Produk"
-                      ? "Manajemen Produk, Stok & Jadwal PO"
-                      : activeTab === "Pesan"
-                        ? "Pesan & Chat Pelanggan"
-                        : "Manajemen Bahan Baku & Pemasok"}
+              <h1 className="mt-1.5 break-words font-serif text-[26px] leading-tight tracking-tight text-[#46352a] sm:text-[32px]">
+                {activePageTitle}
               </h1>
-              <p className="mt-1 text-xs text-[#98867a]">
+              <p className="mt-1 break-words text-xs leading-5 text-[#98867a]">
                 Kelola operasional Sweetly secara real-time untuk Stand,
                 Delivery, dan Pre-Order per batch.
               </p>
@@ -627,7 +959,7 @@ export function AdminDashboard({
               <button
                 type="button"
                 onClick={openAddProduct}
-                className="flex items-center gap-2 rounded-full bg-[#6F4E37] px-5 py-3 text-xs font-semibold text-white shadow-md shadow-[#6F4E37]/15 transition hover:bg-[#563b29]"
+                className="inline-flex w-fit shrink-0 items-center gap-2 rounded-full bg-[#6F4E37] px-5 py-3 text-xs font-semibold text-white shadow-md shadow-[#6F4E37]/15 transition hover:bg-[#563b29]"
               >
                 <Plus size={15} /> Tambah Produk
               </button>
@@ -637,7 +969,7 @@ export function AdminDashboard({
               <button
                 type="button"
                 onClick={openAddSupplier}
-                className="flex items-center gap-2 rounded-full bg-[#6F4E37] px-5 py-3 text-xs font-semibold text-white shadow-md shadow-[#6F4E37]/15 transition hover:bg-[#563b29]"
+                className="inline-flex w-fit shrink-0 items-center gap-2 rounded-full bg-[#6F4E37] px-5 py-3 text-xs font-semibold text-white shadow-md shadow-[#6F4E37]/15 transition hover:bg-[#563b29]"
               >
                 <Plus size={15} /> Tambah Pemasok
               </button>
@@ -673,7 +1005,7 @@ export function AdminDashboard({
               </div>
 
               <div className="mt-5 grid gap-5 xl:grid-cols-[1.35fr_.9fr]">
-                <div className="rounded-2xl border border-[#F3E8E2] bg-white">
+                <div className="min-w-0 rounded-2xl border border-[#F3E8E2] bg-white">
                   <div className="flex items-center justify-between border-b border-[#F3E8E2] px-5 py-4">
                     <div>
                       <h2 className="font-serif text-lg text-[#4b382c]">
@@ -702,7 +1034,7 @@ export function AdminDashboard({
                         </tr>
                       </thead>
                       <tbody>
-                        {orders.slice(0, 5).map((o) => {
+                        {effectiveOrders.slice(0, 5).map((o) => {
                           const meta = parseOrderMeta(o);
                           return (
                             <tr
@@ -728,10 +1060,18 @@ export function AdminDashboard({
                               </td>
                               <td className="px-3 py-3.5 font-semibold text-[#4b382c]">
                                 {formatRupiah(o.total_amount)}
+                                {meta.isDelivery && (
+                                  <span className="mt-0.5 block text-[10px] font-normal text-[#8B5A2B]">
+                                    incl. ongkir {formatRupiah(DELIVERY_SHIPPING_FEE)}
+                                  </span>
+                                )}
                               </td>
                               <td className="px-5 py-3.5">
                                 <span className="rounded-full bg-[#faf1e9] px-2.5 py-1 text-[10px] font-semibold text-[#6F4E37]">
-                                  {o.order_status}
+                                  {getOrderStatusLabel(
+                                    o.order_status,
+                                    meta.displayMethod
+                                  )}
                                 </span>
                               </td>
                             </tr>
@@ -739,13 +1079,13 @@ export function AdminDashboard({
                         })}
                       </tbody>
                     </table>
-                    {!orders.length && (
+                    {!effectiveOrders.length && (
                       <Empty text="Belum ada pesanan masuk." />
                     )}
                   </div>
                 </div>
 
-                <div className="rounded-2xl border border-[#F3E8E2] bg-white">
+                <div className="min-w-0 rounded-2xl border border-[#F3E8E2] bg-white">
                   <div className="border-b border-[#F3E8E2] px-5 py-4">
                     <h2 className="font-serif text-lg text-[#4b382c]">
                       Menu Best Seller
@@ -790,7 +1130,7 @@ export function AdminDashboard({
               </div>
 
               <div className="mt-5 grid gap-5 xl:grid-cols-[1.35fr_.9fr]">
-                <div className="rounded-2xl border border-[#F3E8E2] bg-white">
+                <div className="min-w-0 rounded-2xl border border-[#F3E8E2] bg-white">
                   <div className="border-b border-[#F3E8E2] px-5 py-4">
                     <h2 className="font-serif text-lg text-[#4b382c]">
                       Pelanggan Loyal
@@ -842,7 +1182,7 @@ export function AdminDashboard({
                   </div>
                 </div>
 
-                <div className="rounded-2xl border border-[#F3E8E2] bg-white">
+                <div className="min-w-0 rounded-2xl border border-[#F3E8E2] bg-white">
                   <div className="flex items-center justify-between border-b border-[#F3E8E2] px-5 py-4">
                     <div>
                       <h2 className="font-serif text-lg text-[#4b382c]">
@@ -890,22 +1230,27 @@ export function AdminDashboard({
 
           {activeTab === "Pesanan" && (
             <div className="overflow-hidden rounded-2xl border border-[#F3E8E2] bg-white">
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#F3E8E2] px-5 py-4">
-                <div>
-                  <h2 className="font-serif text-lg text-[#4b382c]">
-                    Daftar Pesanan Masuk
-                  </h2>
+              <div className="flex flex-col gap-3 border-b border-[#F3E8E2] px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-5">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="font-serif text-lg text-[#4b382c]">
+                      Daftar Pesanan Masuk
+                    </h2>
+                    <span className="rounded-full bg-[#faf1e9] px-2.5 py-0.5 text-[10px] font-semibold text-[#6F4E37]">
+                      {activeOrdersCount} aktif · {effectiveOrders.length} total
+                    </span>
+                  </div>
                   <p className="text-[11px] text-[#9a897e]">
                     Filter berdasarkan metode (Stand, PO, Delivery) dan status
                     pesanan.
                   </p>
                 </div>
 
-                <div className="flex flex-wrap gap-2">
+                <div className="grid grid-cols-1 gap-2 sm:flex sm:flex-wrap">
                   <select
                     value={orderTypeFilter}
                     onChange={(e) => setOrderTypeFilter(e.target.value)}
-                    className="rounded-full border border-[#F3E8E2] bg-white px-3.5 py-2 text-xs text-[#4b382c]"
+                    className="w-full rounded-full border border-[#F3E8E2] bg-white px-3.5 py-2 text-xs text-[#4b382c] sm:w-auto"
                     aria-label="Filter metode pesanan"
                   >
                     <option value="Semua">Semua Metode</option>
@@ -917,21 +1262,157 @@ export function AdminDashboard({
                   <select
                     value={orderStatusFilter}
                     onChange={(e) => setOrderStatusFilter(e.target.value)}
-                    className="rounded-full border border-[#F3E8E2] bg-white px-3.5 py-2 text-xs text-[#4b382c]"
+                    className="w-full rounded-full border border-[#F3E8E2] bg-white px-3.5 py-2 text-xs text-[#4b382c] sm:w-auto"
                     aria-label="Filter status pesanan"
                   >
                     <option value="Semua Status">Semua Status</option>
                     {ORDER_STATUSES.map((status) => (
                       <option key={status} value={status}>
-                        {status}
+                        {status === "Siap Diambil" && orderTypeFilter === "Semua"
+                          ? "Siap Diambil / Siap Diantar"
+                          : getOrderStatusLabel(status, orderTypeFilter)}
                       </option>
                     ))}
                   </select>
                 </div>
               </div>
 
-              <div className="overflow-x-auto">
-                <table className="w-full min-w-[1060px] text-left">
+              {/* Mobile & Small Tablet Card Layout */}
+              <div className="divide-y divide-[#f4efeb] md:hidden">
+                {filteredOrders.map((order) => {
+                  const orderedLines = itemsByOrderId.get(order.id) || [];
+                  const meta = parseOrderMeta(order);
+                  const productSubtotal = Math.max(
+                    0,
+                    Number(order.total_amount) -
+                      (meta.isDelivery ? DELIVERY_SHIPPING_FEE : 0)
+                  );
+                  return (
+                    <div key={order.id} className="space-y-3 p-4 text-xs">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div>
+                          <strong className="font-mono text-sm text-[#6F4E37]">
+                            {order.order_code}
+                          </strong>
+                          <span className="mt-0.5 block text-[10px] text-[#9e8c80]">
+                            {formatDateLabel(order.created_at)}
+                          </span>
+                        </div>
+                        <span
+                          className={`rounded-full px-2.5 py-1 text-[10px] font-semibold ${
+                            meta.isDelivery
+                              ? "bg-[#FFE4E6] text-[#E11D48]"
+                              : "bg-[#f8f0ea] text-[#6F4E37]"
+                          }`}
+                        >
+                          {meta.displayMethod}
+                        </span>
+                      </div>
+
+                      <div className="rounded-xl bg-[#fcfaf8] p-3">
+                        <strong className="block font-semibold text-[#32271f]">
+                          {meta.customerName}
+                        </strong>
+                        <span className="mt-0.5 block text-[11px] text-[#8c786a]">
+                          {order.customer_phone} ·{" "}
+                          {meta.isTentativePoDate
+                            ? "Jadwal: Tentatif (batch PO)"
+                            : `Jadwal: ${formatDateLabel(order.pickup_date)}`}
+                        </span>
+                        {meta.isDelivery && meta.deliveryAddress && (
+                          <p className="mt-1.5 rounded-lg bg-[#faf3ed] px-2.5 py-1.5 text-[11px] leading-4 text-[#6d5b4e]">
+                            <strong>Alamat:</strong> {meta.deliveryAddress}
+                            {meta.deliveryNote
+                              ? ` · Patokan: ${meta.deliveryNote}`
+                              : ""}
+                          </p>
+                        )}
+                      </div>
+
+                      {orderedLines.length > 0 && (
+                        <ul className="space-y-1 rounded-xl border border-[#F3E8E2] px-3 py-2 text-[11px] text-[#5c483a]">
+                          {orderedLines.map((line, i) => (
+                            <li key={`${order.id}-m-item-${i}`}>
+                              • {line.name} × {line.qty}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+
+                      <div className="flex items-center justify-between border-t border-[#f4efeb] pt-2">
+                        <div>
+                          <span className="text-[10px] text-[#9e8c80]">
+                            Total ({order.payment_method})
+                          </span>
+                          {meta.isDelivery && (
+                            <span className="block text-[10px] text-[#8B5A2B]">
+                              Produk {formatRupiah(productSubtotal)} + Ongkir{" "}
+                              {formatRupiah(DELIVERY_SHIPPING_FEE)}
+                            </span>
+                          )}
+                        </div>
+                        <strong className="text-sm text-[#4b382c]">
+                          {formatRupiah(order.total_amount)}
+                        </strong>
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        <label className="block text-[10px] font-semibold uppercase tracking-wide text-[#8c786a]">
+                          Pembayaran
+                          <select
+                            value={order.payment_status}
+                            onChange={(e) =>
+                              handleOrderFieldChange(
+                                order,
+                                "payment_status",
+                                e.target.value
+                              )
+                            }
+                            className="mt-1 w-full rounded-xl border border-[#F3E8E2] bg-white px-3 py-2.5 text-xs font-medium text-[#32271f]"
+                          >
+                            {PAYMENT_STATUSES.map((status) => (
+                              <option key={status} value={status}>
+                                {status}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+
+                        <label className="block text-[10px] font-semibold uppercase tracking-wide text-[#8c786a]">
+                          Status Pesanan
+                          <select
+                            value={order.order_status}
+                            onChange={(e) =>
+                              handleOrderFieldChange(
+                                order,
+                                "order_status",
+                                e.target.value
+                              )
+                            }
+                            className="mt-1 w-full rounded-xl border border-[#F3E8E2] bg-white px-3 py-2.5 text-xs font-medium text-[#32271f]"
+                          >
+                            {ORDER_STATUSES.map((status) => (
+                              <option key={status} value={status}>
+                                {getOrderStatusLabel(
+                                  status,
+                                  meta.displayMethod
+                                )}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      </div>
+                    </div>
+                  );
+                })}
+                {!filteredOrders.length && (
+                  <Empty text="Belum ada pesanan yang sesuai filter." />
+                )}
+              </div>
+
+              {/* Tablet & Desktop Table Layout */}
+              <div className="hidden overflow-x-auto md:block">
+                <table className="w-full min-w-[980px] text-left">
                   <thead className="bg-[#fcfaf8] text-[10px] uppercase tracking-[.1em] text-[#a8998d]">
                     <tr>
                       <th className="px-4 py-3">Kode &amp; Tanggal</th>
@@ -948,6 +1429,11 @@ export function AdminDashboard({
                     {filteredOrders.map((order) => {
                       const orderedLines = itemsByOrderId.get(order.id) || [];
                       const meta = parseOrderMeta(order);
+                      const productSubtotal = Math.max(
+                        0,
+                        Number(order.total_amount) -
+                          (meta.isDelivery ? DELIVERY_SHIPPING_FEE : 0)
+                      );
                       return (
                         <tr
                           key={order.id}
@@ -1012,13 +1498,19 @@ export function AdminDashboard({
                           </td>
                           <td className="px-4 py-3.5 font-semibold text-[#32271f]">
                             {formatRupiah(order.total_amount)}
+                            {meta.isDelivery && (
+                              <span className="mt-0.5 block text-[10px] font-normal text-[#8B5A2B]">
+                                Produk {formatRupiah(productSubtotal)} + Ongkir{" "}
+                                {formatRupiah(DELIVERY_SHIPPING_FEE)}
+                              </span>
+                            )}
                           </td>
                           <td className="px-4 py-3.5">
                             <select
                               value={order.payment_status}
                               onChange={(e) =>
-                                void onUpdateOrder(
-                                  order.id,
+                                handleOrderFieldChange(
+                                  order,
                                   "payment_status",
                                   e.target.value
                                 )
@@ -1039,8 +1531,8 @@ export function AdminDashboard({
                             <select
                               value={order.order_status}
                               onChange={(e) =>
-                                void onUpdateOrder(
-                                  order.id,
+                                handleOrderFieldChange(
+                                  order,
                                   "order_status",
                                   e.target.value
                                 )
@@ -1049,7 +1541,10 @@ export function AdminDashboard({
                             >
                               {ORDER_STATUSES.map((status) => (
                                 <option key={status} value={status}>
-                                  {status}
+                                  {getOrderStatusLabel(
+                                    status,
+                                    meta.displayMethod
+                                  )}
                                 </option>
                               ))}
                             </select>
@@ -1067,7 +1562,7 @@ export function AdminDashboard({
           )}
 
           {activeTab === "Produk" && (
-            <div className="overflow-hidden rounded-2xl border border-[#F3E8E2] bg-white">
+            <div className="max-w-full overflow-hidden rounded-2xl border border-[#F3E8E2] bg-white">
               <div className="border-b border-[#F3E8E2] px-5 py-4">
                 <h2 className="font-serif text-lg text-[#4b382c]">
                   Katalog Produk &amp; Jadwal Batch PO
@@ -1225,8 +1720,8 @@ export function AdminDashboard({
           )}
 
           {activeTab === "Pesan" && (
-            <div className="grid gap-5 lg:grid-cols-[320px_1fr]">
-              <div className="overflow-hidden rounded-2xl border border-[#F3E8E2] bg-white">
+            <div className="grid max-w-full gap-5 lg:grid-cols-[320px_1fr]">
+              <div className="min-w-0 overflow-hidden rounded-2xl border border-[#F3E8E2] bg-white">
                 <div className="border-b border-[#F3E8E2] px-5 py-4">
                   <div className="flex items-center justify-between">
                     <h2 className="font-serif text-lg text-[#4b382c]">
@@ -1287,7 +1782,7 @@ export function AdminDashboard({
                 </div>
               </div>
 
-              <div className="flex min-h-[440px] flex-col overflow-hidden rounded-2xl border border-[#F3E8E2] bg-white">
+              <div className="flex min-h-[440px] min-w-0 flex-col overflow-hidden rounded-2xl border border-[#F3E8E2] bg-white">
                 {activeThread ? (
                   <>
                     <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#F3E8E2] px-5 py-4">
@@ -1355,7 +1850,7 @@ export function AdminDashboard({
 
                     <form
                       onSubmit={handleSendReply}
-                      className="flex gap-2 border-t border-[#F3E8E2] bg-white p-4"
+                      className="flex flex-wrap gap-2 border-t border-[#F3E8E2] bg-white p-3.5 sm:flex-nowrap sm:p-4"
                     >
                       <input
                         value={replyDraft}
@@ -1366,7 +1861,7 @@ export function AdminDashboard({
                       <button
                         type="submit"
                         disabled={sendingReply || !replyDraft.trim()}
-                        className="inline-flex items-center gap-1.5 rounded-full bg-[#6F4E37] px-5 py-2.5 text-xs font-semibold text-white transition hover:bg-[#563b29] disabled:opacity-50"
+                        className="inline-flex w-full shrink-0 items-center justify-center gap-1.5 rounded-full bg-[#6F4E37] px-5 py-2.5 text-xs font-semibold text-white transition hover:bg-[#563b29] disabled:opacity-50 sm:w-auto"
                       >
                         <Send size={14} /> Kirim Balasan
                       </button>
@@ -1392,7 +1887,7 @@ export function AdminDashboard({
           )}
 
           {activeTab === "Pemasok" && (
-            <div className="overflow-hidden rounded-2xl border border-[#F3E8E2] bg-white">
+            <div className="max-w-full overflow-hidden rounded-2xl border border-[#F3E8E2] bg-white">
               <div className="border-b border-[#F3E8E2] px-5 py-4">
                 <h2 className="font-serif text-lg text-[#4b382c]">
                   Bahan Baku &amp; Pemasok

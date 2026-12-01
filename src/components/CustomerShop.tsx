@@ -29,10 +29,13 @@ import { Modal } from "@/components/Modal";
 import { ProductImage } from "@/components/ProductImage";
 import type { FaqPreset } from "@/lib/chatStorage";
 import {
+  DELIVERY_SHIPPING_FEE,
   ORDER_STATUSES,
   PAYMENT_METHODS,
   formatDateLabel,
   formatRupiah,
+  getDeliveryShippingFee,
+  getOrderStatusLabel,
   parseOrderMeta,
   parseProductDescription,
   type CartMap,
@@ -64,7 +67,13 @@ interface CustomerShopProps {
   onOpenAdminLogin: () => void;
   onSubmitOrder: (
     payload: CheckoutPayload
-  ) => Promise<{ orderCode?: string; error?: string }>;
+  ) => Promise<{
+    orderCode?: string;
+    subtotal?: number;
+    shippingFee?: number;
+    totalAmount?: number;
+    error?: string;
+  }>;
   onLookupOrders: (query: string) => Promise<{
     orders: Order[];
     itemsByOrder: Record<
@@ -111,7 +120,13 @@ export function CustomerShop({
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [checkoutError, setCheckoutError] = useState("");
-  const [createdOrderCode, setCreatedOrderCode] = useState("");
+  const [createdOrderReceipt, setCreatedOrderReceipt] = useState<{
+    orderCode: string;
+    subtotal: number;
+    shippingFee: number;
+    totalAmount: number;
+    method: CheckoutMethod;
+  } | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
   const [todayIso, setTodayIso] = useState("");
 
@@ -181,6 +196,13 @@ export function CustomerShop({
       ),
     [cartLines]
   );
+
+  const shippingFee = useMemo(
+    () => getDeliveryShippingFee(orderMethod),
+    [orderMethod]
+  );
+
+  const finalCheckoutTotal = cartTotal + shippingFee;
 
   const validationIssues = useMemo(() => {
     if (!cartLines.length) return [];
@@ -261,7 +283,13 @@ export function CustomerShop({
     }
 
     if (result.orderCode) {
-      setCreatedOrderCode(result.orderCode);
+      setCreatedOrderReceipt({
+        orderCode: result.orderCode,
+        subtotal: result.subtotal ?? cartTotal,
+        shippingFee: result.shippingFee ?? shippingFee,
+        totalAmount: result.totalAmount ?? finalCheckoutTotal,
+        method: orderMethod,
+      });
       onClearCart();
       setCustomerName("");
       setCustomerPhone("");
@@ -291,9 +319,9 @@ export function CustomerShop({
   };
 
   const handleCopyCode = async () => {
-    if (!createdOrderCode) return;
+    if (!createdOrderReceipt?.orderCode) return;
     try {
-      await navigator.clipboard.writeText(createdOrderCode);
+      await navigator.clipboard.writeText(createdOrderReceipt.orderCode);
       setCopiedCode(true);
       setTimeout(() => setCopiedCode(false), 2000);
     } catch {
@@ -815,14 +843,29 @@ export function CustomerShop({
           onClose={() => setCheckoutOpen(false)}
           maxWidthClass="max-w-[540px]"
         >
-          <div className="mb-4 rounded-2xl border border-[#F3E8E2] bg-[#faf2ec] p-4">
-            <div className="flex justify-between text-xs text-[#826b5c]">
-              <span>{totalCartItems} item dipilih</span>
-              <span>Subtotal Produk</span>
+          <div className="mb-4 space-y-1.5 rounded-2xl border border-[#F3E8E2] bg-[#faf2ec] p-4 text-xs">
+            <div className="flex justify-between text-[#7a6456]">
+              <span>Subtotal Produk ({totalCartItems} item)</span>
+              <span className="font-semibold text-[#4b382c]">
+                {formatRupiah(cartTotal)}
+              </span>
             </div>
-            <strong className="mt-1 block text-lg text-[#593d2b]">
-              {formatRupiah(cartTotal)}
-            </strong>
+            {orderMethod === "Delivery" && (
+              <div className="flex justify-between text-[#7a6456]">
+                <span>Ongkos Kirim (Delivery)</span>
+                <span className="font-semibold text-[#6F4E37]">
+                  {formatRupiah(shippingFee)}
+                </span>
+              </div>
+            )}
+            <div className="flex items-baseline justify-between border-t border-[#e8d7cc] pt-2">
+              <span className="font-semibold text-[#593d2b]">
+                Total Pembayaran
+              </span>
+              <strong className="text-lg text-[#593d2b]">
+                {formatRupiah(finalCheckoutTotal)}
+              </strong>
+            </div>
           </div>
 
           {validationIssues.length > 0 && (
@@ -953,9 +996,9 @@ export function CustomerShop({
                 <div className="flex items-start gap-2 rounded-xl bg-white px-3 py-2.5 text-[11px] leading-4 text-[#705542]">
                   <MapPin size={15} className="mt-0.5 shrink-0 text-[#8B5A2B]" />
                   <span>
-                    <strong>Info Ongkir:</strong> Ongkos kirim menyesuaikan jarak
-                    pengantaran (estimasi mulai Rp10.000) dan akan dikonfirmasi
-                    admin via WhatsApp/Chat sebelum kurir berangkat.
+                    <strong>Info Ongkir:</strong> Biaya pengantaran Delivery flat{" "}
+                    <strong>{formatRupiah(DELIVERY_SHIPPING_FEE)}</strong> dan
+                    otomatis ditambahkan ke Total Pembayaran.
                     {deliveryUsesPoBatch &&
                       " Catatan: sebagian item menggunakan antrean batch PO karena stok stand sedang habis."}
                   </span>
@@ -1013,17 +1056,17 @@ export function CustomerShop({
             >
               {submitting
                 ? "Menyimpan Pesanan..."
-                : `Buat Pesanan · ${formatRupiah(cartTotal)}`}
+                : `Buat Pesanan · ${formatRupiah(finalCheckoutTotal)}`}
             </button>
           </form>
         </Modal>
       )}
 
-      {createdOrderCode && (
+      {createdOrderReceipt && (
         <Modal
           title="Pesanan Sweetly Berhasil Dibuat!"
           subtitle="Simpan kode pesanan berikut untuk memantau status pesananmu."
-          onClose={() => setCreatedOrderCode("")}
+          onClose={() => setCreatedOrderReceipt(null)}
         >
           <div className="rounded-2xl border border-[#F3E8E2] bg-[#fcf5ef] p-5 text-center">
             <CheckCircle2 className="mx-auto text-emerald-600" size={36} />
@@ -1031,7 +1074,7 @@ export function CustomerShop({
               Kode Pesanan Sweetly Anda
             </p>
             <strong className="mt-1 block font-mono text-2xl tracking-wide text-[#6F4E37]">
-              {createdOrderCode}
+              {createdOrderReceipt.orderCode}
             </strong>
             <button
               type="button"
@@ -1041,13 +1084,30 @@ export function CustomerShop({
               <Copy size={12} />
               {copiedCode ? "Tersalin!" : "Salin Kode"}
             </button>
+
+            <div className="mt-4 space-y-1 border-t border-[#ebd9ce] pt-3 text-left text-xs text-[#6d5b4e]">
+              <div className="flex justify-between">
+                <span>Subtotal Produk</span>
+                <span>{formatRupiah(createdOrderReceipt.subtotal)}</span>
+              </div>
+              {createdOrderReceipt.shippingFee > 0 && (
+                <div className="flex justify-between">
+                  <span>Ongkos Kirim ({createdOrderReceipt.method})</span>
+                  <span>{formatRupiah(createdOrderReceipt.shippingFee)}</span>
+                </div>
+              )}
+              <div className="flex justify-between border-t border-[#ebd9ce] pt-1.5 font-bold text-[#4b382c]">
+                <span>Total Pembayaran</span>
+                <span>{formatRupiah(createdOrderReceipt.totalAmount)}</span>
+              </div>
+            </div>
           </div>
           <button
             type="button"
             onClick={() => {
-              const targetCode = createdOrderCode;
+              const targetCode = createdOrderReceipt.orderCode;
               setOrderLookup(targetCode);
-              setCreatedOrderCode("");
+              setCreatedOrderReceipt(null);
               void runLookup(targetCode);
               document
                 .querySelector("#pesanan")
@@ -1228,6 +1288,10 @@ function OrderStatusCard({
     order.order_status as (typeof ORDER_STATUSES)[number]
   );
   const meta = parseOrderMeta(order);
+  const statusDisplayLabel = getOrderStatusLabel(
+    order.order_status,
+    meta.displayMethod
+  );
 
   return (
     <div className="rounded-2xl border border-[#F3E8E2] bg-[#FFFDF9] p-4">
@@ -1254,7 +1318,7 @@ function OrderStatusCard({
         </div>
 
         <span className="rounded-full bg-[#f9eee6] px-3 py-1 text-[10px] font-semibold text-[#6F4E37]">
-          {order.order_status}
+          {statusDisplayLabel}
         </span>
       </div>
 
@@ -1266,27 +1330,30 @@ function OrderStatusCard({
       )}
 
       <div className="mt-3 flex items-center">
-        {ORDER_STATUSES.map((step, idx) => (
-          <div key={step} className="flex flex-1 items-center last:flex-none">
-            <span
-              title={step}
-              className={`grid h-5 w-5 place-items-center rounded-full text-[9px] font-semibold ${
-                idx <= currentStep
-                  ? "bg-[#6F4E37] text-white"
-                  : "bg-[#f0e7e1] text-[#a28e7f]"
-              }`}
-            >
-              {idx < currentStep ? <Check size={11} /> : idx + 1}
-            </span>
-            {idx < ORDER_STATUSES.length - 1 && (
+        {ORDER_STATUSES.map((step, idx) => {
+          const stepLabel = getOrderStatusLabel(step, meta.displayMethod);
+          return (
+            <div key={step} className="flex flex-1 items-center last:flex-none">
               <span
-                className={`h-[2px] flex-1 ${
-                  idx < currentStep ? "bg-[#8B5A2B]" : "bg-[#eee4dd]"
+                title={stepLabel}
+                className={`grid h-5 w-5 place-items-center rounded-full text-[9px] font-semibold ${
+                  idx <= currentStep
+                    ? "bg-[#6F4E37] text-white"
+                    : "bg-[#f0e7e1] text-[#a28e7f]"
                 }`}
-              />
-            )}
-          </div>
-        ))}
+              >
+                {idx < currentStep ? <Check size={11} /> : idx + 1}
+              </span>
+              {idx < ORDER_STATUSES.length - 1 && (
+                <span
+                  className={`h-[2px] flex-1 ${
+                    idx < currentStep ? "bg-[#8B5A2B]" : "bg-[#eee4dd]"
+                  }`}
+                />
+              )}
+            </div>
+          );
+        })}
       </div>
 
       {items.length > 0 && (
@@ -1299,6 +1366,12 @@ function OrderStatusCard({
               <span>{formatRupiah(it.subtotal)}</span>
             </div>
           ))}
+          {meta.isDelivery && (
+            <div className="flex justify-between text-[#8B5A2B]">
+              <span>Ongkos Kirim (Delivery)</span>
+              <span>{formatRupiah(DELIVERY_SHIPPING_FEE)}</span>
+            </div>
+          )}
         </div>
       )}
 

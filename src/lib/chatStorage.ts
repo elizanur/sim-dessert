@@ -18,7 +18,7 @@ export const CHAT_FAQ_PRESETS: FaqPreset[] = [
     label: "Cara Pesan & Ongkir Delivery",
     question: "Bagaimana cara pesan dan berapa ongkir Delivery Sweetly?",
     answer:
-      "Pilih menu favoritmu lalu buka Keranjang → Checkout dan pilih metode Delivery (Diantar). Isi alamat lengkap & patokan. Ongkos kirim menyesuaikan jarak pengantaran dan akan kami konfirmasi melalui WhatsApp/Chat sebelum kurir berangkat.",
+      "Pilih menu favoritmu lalu buka Keranjang → Checkout dan pilih metode Delivery (Diantar). Isi alamat lengkap & patokan. Ongkos kirim Delivery flat Rp 10.000 dan langsung dihitung ke total pembayaran saat checkout.",
   },
   {
     id: "po-schedule",
